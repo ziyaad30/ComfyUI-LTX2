@@ -188,3 +188,33 @@ New node: **LTX-2 Native GGUF Conditioning Path Audit**.
 Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` and the workflow's actual text `CONDITIONING` output to this audit. It inspects the supplied conditioning tensor's final feature dimension against the installed native LTXAV model's bypass dimensions used by `preprocess_text_embeds()`. A bypass means the native video/audio embedding connectors are not called for that conditioning tensor; otherwise those connector modules are required.
 
 This is a shape/path audit only. It does not execute the model, read GGUF tensor payloads, allocate model weights, or use CUDA. It audits the first conditioning entry's tensor (`conditioning[0][0]`); run it on the actual positive conditioning that will feed the sampler.
+
+
+## Native text-conditioning workflow (migrated from LTX-2 Beta)
+
+The complete previously validated Gemma-to-ComfyUI-conditioning path now lives in this repository. Use these exact node names, in order:
+
+1. **LTX-2 Native: Gemma GGUF Loader** — loads the Gemma3 GGUF, validates the distilled aggregate projection and AV connector checkpoint, and initializes the custom `llama_cpp` Gemma layer-capture API.
+2. **LTX-2 Native: Gemma Prompt Features** — captures all 49 Gemma layers and applies the aggregate projection in CUDA row chunks.
+3. **LTX-2 Native: AV Text Connectors** — runs the official ComfyUI video and audio embedding connectors sequentially, with FP16 execution for sm75 and BF16 checkpoint/output storage.
+4. **LTX-2 Native: Build CONDITIONING** — concatenates the video/audio contexts and emits standard ComfyUI `CONDITIONING` with the boolean attention mask in metadata.
+
+### Conditioning audit connection
+
+Connect **LTX-2 Native: Build CONDITIONING** output `conditioning` directly to **LTX-2 Native GGUF Conditioning Path Audit** input `conditioning`. Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` to the audit's `gguf_handle` input.
+
+### Text workflow wiring
+
+- **LTX-2 Native: Gemma GGUF Loader** `gemma_encoder` → **LTX-2 Native: Gemma Prompt Features** `gemma_encoder`.
+- **LTX-2 Native: Gemma Prompt Features** `projected_features` and `attention_mask`, plus the loader's `gemma_encoder` → **LTX-2 Native: AV Text Connectors`.
+- **LTX-2 Native: AV Text Connectors** `video_context`, `audio_context`, and `attention_mask` → **LTX-2 Native: Build CONDITIONING**.
+- **LTX-2 Native: Build CONDITIONING** `conditioning` → **LTX-2 Native GGUF Conditioning Path Audit** `conditioning`.
+
+### Required files and runtime
+
+- Gemma3 GGUF: `gemma-3-12b-it-Q3_K_S.gguf`.
+- Distilled connector checkpoint: `ltx-2-19b-embeddings_connector_distill_bf16.safetensors`.
+- ComfyUI Python environment with CUDA PyTorch, safetensors, and the official `comfy.ldm.lightricks.embeddings_connector.Embeddings1DConnector`.
+- Custom `llama_cpp` build exposing `llama_get_gemma3_layer_outputs`. The loader's `llama_wheel_path` can point to the isolated package directory when required. Do not replace the user's existing custom wheel.
+
+The connector path requires CUDA; CPU inference fallback is disabled. The conditioning audit inspects the actual tensor produced by **LTX-2 Native: Build CONDITIONING** and does not execute the diffusion model.
