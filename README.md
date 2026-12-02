@@ -129,3 +129,14 @@ This package targets the pruned LTX-2 19B AV GGUF geometry validated by the
 current B5/B6 diagnostics: 48 transformer blocks, 4096 video width, 2048 audio
 width, 32 attention heads, and 128/64 head dimensions. It intentionally rejects
 other LTX model families rather than guessing their architecture.
+
+
+### INIT-04C — native/GGUF block structure diagnostics
+
+The Meta Model State-Dict Audit additionally reports the instantiated native model's
+configured layer count, actual transformer block module count, state-entry count
+for block 0, GGUF tensor count for block 0, and representative native/unmatched
+GGUF block-0 names. This distinguishes an incomplete or differently configured
+native model skeleton from a GGUF key-alias problem. The audit remains meta-only:
+it does not read tensor payloads, transpose tensors, allocate model weights, or
+allocate CUDA memory.
