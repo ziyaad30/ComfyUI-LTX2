@@ -27,8 +27,9 @@ class LTX2NativeKSampler:
     CATEGORY = "LTX-2 Native/Sampling"
     TITLE = "LTX-2 Native GGUF KSampler"
     DESCRIPTION = (
-        "BETA-style distilled AV sampler: explicit latent patchify, checkpoint AdaLN, "
-        "RoPE, streamed GGUF AV blocks, separate output heads, and raw-velocity Euler."
+        "Distilled AV sampler with optional LTXVImgToVideoInplace image conditioning. "
+        "Connect its LATENT output to video_latent; the sampler reads noise_mask metadata. "
+        "Without a noise_mask, the original T2V video/audio path is unchanged."
     )
 
     def sample(self, native_model, positive, video_latent, audio_latent,
