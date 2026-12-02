@@ -61,7 +61,7 @@ The node should accept standard positive/negative `CONDITIONING` and one combine
 - Loader smoke test: model detection, tensor count, quant inventory, mmap lifetime; no inference.
 - [x] INIT-06C runtime binding and bound Linear tests: Q3_K, Q5_K, and BF16 against independent references; CUDA-only selected-matrix execution.
 - [x] INIT-07 native transformer-block forward: PASS on the target GTX 1650. `LTX-2 Native GGUF Transformer Block Probe` executed the real first ComfyUI `BasicAVTransformerBlock`; video `(1, 2, 4096)` and audio `(1, 2, 2048)` outputs were finite; CUDA peak allocated 110.1 MiB. Synthetic zero timestep modulation and omitted RoPE are explicit limitations of this isolated probe.
-- [ ] INIT-08 full native LTXAV model forward: integrate actual model-level video/audio inputs, timestep embeddings, positional embeddings and production conditioning before sampler integration.
+- [ ] INIT-08 full native 48-block stack forward: runnable node `LTX-2 Native GGUF 48-Block Stack Probe` executes all 48 actual ComfyUI transformer blocks sequentially with tiny synthetic CUDA inputs. User GPU execution required. This stress test still omits RoPE and uses synthetic zero timestep modulation; model-level production conditioning is a later gate.
 - Native sampler: 1-step, then full distilled schedule; verify masks, audio/video alignment, progress and output metadata.
 - Memory/performance: peak VRAM, process RAM, file I/O, per-step timing and full generation timing on the GTX 1650.
 
