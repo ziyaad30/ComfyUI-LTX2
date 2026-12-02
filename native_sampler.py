@@ -123,8 +123,8 @@ class LTX2NativeKSampler:
     CATEGORY = "LTX-2 Native/Sampling"
     TITLE = "LTX-2 Native GGUF KSampler"
     DESCRIPTION = (
-        "BETA-compatible distilled AV Euler sampler. Calls the native LTXAV model "
-        "directly for raw velocity, then performs explicit velocity-to-X0 and Euler updates."
+        "BETA-style distilled AV sampler: explicit latent patchify, checkpoint AdaLN, "
+        "RoPE, streamed GGUF AV blocks, separate output heads, and raw-velocity Euler."
     )
 
     def sample(self, native_model, positive, video_latent, audio_latent, steps, frame_rate, seed, causal_temporal_positioning=False):
