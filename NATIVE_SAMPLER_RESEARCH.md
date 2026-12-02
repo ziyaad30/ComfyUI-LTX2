@@ -7,7 +7,7 @@ Base: `LTX-2-19b-performance`
 
 Replace the isolated B8 denoising loop with ComfyUI's native LTXAV model and sampling infrastructure, while keeping the 19B Q3_K/Q5_K GGUF checkpoint memory-mapped and executing quantised linear layers with the already validated fused kernels.
 
-This is an architecture investigation. No GPU validation is claimed yet.
+Architecture research plus staged implementation. GPU validation completed through INIT-06C on the target GTX 1650: all 3,510 runtime weights bind from the GGUF mmap, and the Q3_K, Q5_K, and BF16 bound Linear probes pass with zero maximum absolute difference against independent references. A complete transformer-block forward and sampler are not yet validated.
 
 ## Findings from the current LTX-2 branch
 
@@ -59,8 +59,8 @@ The node should accept standard positive/negative `CONDITIONING` and one combine
 ## Validation gates
 
 - Loader smoke test: model detection, tensor count, quant inventory, mmap lifetime; no inference.
-- Linear tests: Q3_K and Q5_K against the existing independent CPU references; BF16/F32 dense projections; CUDA-only.
-- Native model forward: one denoising step with real video/audio latents and standard conditioning; compare shapes/finiteness and numerical behaviour with B8.
+- [x] INIT-06C runtime binding and bound Linear tests: Q3_K, Q5_K, and BF16 against independent references; CUDA-only selected-matrix execution.
+- [ ] INIT-07 native transformer-block forward: exercise the real video/audio block paths, verify shapes and finite outputs, and validate memory behaviour before a full-model denoising step.
 - Native sampler: 1-step, then full distilled schedule; verify masks, audio/video alignment, progress and output metadata.
 - Memory/performance: peak VRAM, process RAM, file I/O, per-step timing and full generation timing on the GTX 1650.
 
