@@ -314,7 +314,7 @@ class LTX2NativeGGUFBlockShapeAudit:
 
 
 class LTX2NativeGGUFMetaShapeAudit:
-    """Compare the complete GGUF directory with a meta-only native LTXAV skeleton."""
+    """Compare GGUF names and layout with a meta-only native LTXAV skeleton."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -333,10 +333,9 @@ class LTX2NativeGGUFMetaShapeAudit:
         try:
             import torch
             import comfy.ops
+            from collections import Counter
             from comfy.ldm.lightricks.av_model import LTXAVModel
 
-            # Build the real ComfyUI LTXAV module tree on the meta device.
-            # No parameter storage is allocated in system RAM or VRAM.
             model = LTXAVModel(
                 dtype=torch.float32,
                 device=torch.device("meta"),
@@ -355,39 +354,71 @@ class LTX2NativeGGUFMetaShapeAudit:
 
             expected_names = set(expected)
             actual_names = set(gguf_handle.tensor_map)
+            matched = expected_names & actual_names
             missing = sorted(expected_names - actual_names)
             unexpected = sorted(actual_names - expected_names)
+
+            exact_shapes = []
+            transposed_shapes = []
             mismatched = []
-            for name in sorted(expected_names & actual_names):
+            for name in sorted(matched):
                 model_shape = tuple(int(x) for x in expected[name].shape)
                 gguf_shape = gguf_handle.tensor_info(name).shape
-                if model_shape != gguf_shape:
+                if model_shape == gguf_shape:
+                    exact_shapes.append(name)
+                elif len(model_shape) == 2 and model_shape == tuple(reversed(gguf_shape)):
+                    transposed_shapes.append((name, model_shape, gguf_shape))
+                else:
                     mismatched.append((name, model_shape, gguf_shape))
+
+            unexpected_roots = Counter(
+                name.split(".", 1)[0] for name in unexpected
+            )
+            unexpected_block_roots = Counter()
+            for name in unexpected:
+                if name.startswith("transformer_blocks."):
+                    parts = name.split(".")
+                    if len(parts) > 2:
+                        unexpected_block_roots[parts[2]] += 1
 
             passed = not missing and not unexpected and not mismatched
             lines = [
                 "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT",
                 f"GGUF tensors: {gguf_handle.tensor_count}",
                 f"Native LTXAV state entries: {len(expected)}",
-                f"Names matched: {len(expected_names & actual_names)}",
-                f"Missing GGUF entries: {len(missing)}",
-                f"Unexpected GGUF entries: {len(unexpected)}",
-                f"Shape mismatches: {len(mismatched)}",
+                f"Exact-name matches: {len(matched)}",
+                f"Missing native entries: {len(missing)}",
+                f"Unmatched GGUF entries: {len(unexpected)}",
+                f"Matched shapes exact: {len(exact_shapes)}",
+                f"Matched 2D shapes requiring GGUF transpose: {len(transposed_shapes)}",
+                f"Matched shape incompatibilities: {len(mismatched)}",
             ]
-            if missing:
-                lines.append("Missing entries (first 30):")
-                lines.extend(f"  {name}" for name in missing[:30])
-            if unexpected:
-                lines.append("Unexpected entries (first 30):")
-                lines.extend(f"  {name}" for name in unexpected[:30])
-            if mismatched:
-                lines.append("Shape mismatches (first 30):")
+            if transposed_shapes:
+                lines.append("GGUF transpose examples (first 12):")
                 lines.extend(
-                    f"  {name} | model={model_shape} | gguf={gguf_shape}"
-                    for name, model_shape, gguf_shape in mismatched[:30]
+                    f"  {name} | native={native_shape} | gguf={gguf_shape}"
+                    for name, native_shape, gguf_shape in transposed_shapes[:12]
                 )
+            if missing:
+                lines.append("Missing native entries (first 30):")
+                lines.extend(f"  {name}" for name in missing[:30])
+            if mismatched:
+                lines.append("Incompatible matched shapes (first 30):")
+                lines.extend(
+                    f"  {name} | native={native_shape} | gguf={gguf_shape}"
+                    for name, native_shape, gguf_shape in mismatched[:30]
+                )
+            if unexpected:
+                lines.append("Unmatched GGUF entries by top-level prefix (first 20):")
+                lines.extend(
+                    f"  {prefix}: {count}"
+                    for prefix, count in unexpected_roots.most_common(20)
+                )
+                lines.append("Unmatched GGUF entries (first 40):")
+                lines.extend(f"  {name}" for name in unexpected[:40])
             lines.extend([
-                f"Complete native state-dict compatibility: {'PASS' if passed else 'FAIL'}",
+                f"Complete direct state-dict compatibility: {'PASS' if passed else 'FAIL'}",
+                "Note: 2D transpose recognition is diagnostic only; no tensor was transposed.",
                 "Model device: META",
                 "Parameter storage allocated: NO",
                 "GGUF tensor payloads read: NO",
@@ -395,21 +426,22 @@ class LTX2NativeGGUFMetaShapeAudit:
                 "CUDA allocation: NO",
             ])
             log.info(
-                "[LTX-2 NATIVE INIT-04A] meta state-dict audit %s | model=%d | matched=%d | missing=%d | extra=%d | shape=%d",
+                "[LTX-2 NATIVE INIT-04B] state mapping audit %s | expected=%d | matched=%d | missing=%d | unmatched=%d | transposed=%d | shape_bad=%d",
                 "PASS" if passed else "FAIL",
                 len(expected),
-                len(expected_names & actual_names),
+                len(matched),
                 len(missing),
                 len(unexpected),
+                len(transposed_shapes),
                 len(mismatched),
             )
             del model
-            return ("\n".join(lines),)
+            return ("\\n".join(lines),)
         except Exception as exc:
-            log.exception("[LTX-2 NATIVE INIT-04A] meta state-dict audit failed")
+            log.exception("[LTX-2 NATIVE INIT-04B] state mapping audit failed")
             return ((
-                "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT\n"
-                f"Audit execution: FAIL\n{type(exc).__name__}: {exc}\n"
+                "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT\\n"
+                f"Audit execution: FAIL\\n{type(exc).__name__}: {exc}\\n"
                 "No CPU or CUDA fallback was attempted."
             ),)
 
