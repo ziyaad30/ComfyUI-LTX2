@@ -873,7 +873,7 @@ class LTX2NativeRealLatentForwardProbe:
         video = video.to(device=device, dtype=torch.float32)
         audio = audio.to(device=device, dtype=torch.float32)
         context = context.to(device=device, dtype=torch.float32)
-        attention_mask = attention_mask.to(device=device)
+        attention_mask = attention_mask.to(device=device, dtype=torch.float32)
         video_timestep = torch.full((video.shape[0], 1), float(timestep), device=device, dtype=torch.float32)
         audio_timestep = torch.full((audio.shape[0], 1), float(timestep), device=device, dtype=torch.float32)
 
