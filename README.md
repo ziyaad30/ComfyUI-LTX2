@@ -1,13 +1,15 @@
 # ComfyUI-LTX2-Native
 
-## Current milestone: INIT-06C — mmap-backed native runtime binding
+## Current milestone: INIT-07 — native LTXAV transformer-block forward
 
-The packed Q3_K/Q5_K Linear probe passed on the target GTX 1650. INIT-06B passed: all 3,510 GGUF tensors map to the installed native LTXAV state, with both unused embedding connectors bypassed for the processed 7,680-feature conditioning. INIT-06C now binds those tensors as mmap-backed CPU parameters and probes the custom packed/dense Linear forward path. It is not yet a ComfyUI `MODEL` or sampler.
+**INIT-06C is PASS on the target GTX 1650.** The runtime binder successfully binds all 3,510 checkpoint tensors into ComfyUI's native `LTXAVModel` as CPU mmap-backed parameters. The three bound Linear probes all passed: Q3_K video self-attention, Q5_K video self-attention, and BF16 timestep embedding. Each reported maximum absolute difference `0` against its independent loader reference. Only the selected matrix was staged to CUDA for each forward; the full checkpoint was not copied or dequantized.
+
+INIT-06C validates runtime parameter binding and the tested individual Linear paths. It does **not** yet validate a complete transformer block, a full AV model forward, ComfyUI ModelPatcher/offload lifecycle, or sampling. INIT-07 will implement and validate a real native LTXAV transformer-block forward before sampler integration.
 
 A clean, independent ComfyUI custom-node package for the native LTX-2 19B
 GGUF loader and sampler work.
 
-## Current status: INIT-04B — GGUF/native state mapping diagnostics
+## Completed foundation: INIT-04B — GGUF/native state mapping diagnostics
 
 The package currently registers the loader and diagnostic nodes:
 
@@ -34,12 +36,7 @@ The package currently registers the loader and diagnostic nodes:
   storage arrays directly, with no `tobytes()`, NumPy copy, dtype conversion,
   or Torch materialisation.
 
-This remains a loader foundation, not yet a ComfyUI MODEL output. The new
-accessors expose individual mmap-backed payload arrays only when requested;
-they do not copy tensor payloads, allocate CUDA memory, or perform inference.
-The next milestone is native ComfyUI MODEL construction and fused Q3_K/Q5_K
-Linear execution. Do not remove the existing B8 node pack until that
-MODEL loader and a one-step native forward have been validated.
+This section documents the original metadata-only loader foundation. The later INIT-06 milestones have since added mmap-backed runtime binding and CUDA Linear execution. A ComfyUI MODEL output, complete native AV forward, and sampler are still pending. Keep the existing B8 node pack as the known-good fallback until native generation is validated.
 
 ## Native key-layout audit
 
