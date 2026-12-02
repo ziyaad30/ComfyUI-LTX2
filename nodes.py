@@ -818,12 +818,12 @@ class LTX2NativePackedLinearProbe:
 
 
 class LTX2NativeBlockSwapProbe:
-    """Measure staging one complete mmap-backed transformer block to CUDA."""
+    """Measure staging one complete GGUF transformer block without Gemma."""
 
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {
-            "native_model": ("LTX2_NATIVE_MODEL",),
+            "gguf_handle": ("LTX2_GGUF",),
             "block_index": ("INT", {"default": 0, "min": 0, "max": 47}),
         }}
 
@@ -833,63 +833,60 @@ class LTX2NativeBlockSwapProbe:
     CATEGORY = "LTX-2 Native/Diagnostics"
     TITLE = "LTX-2 Native Block Swap Test"
     DESCRIPTION = (
-        "Measures the RAM-to-CUDA transfer cost and VRAM footprint of one "
-        "complete transformer block. Original mmap-backed model weights are "
-        "never modified; no inference is performed."
+        "Stages the selected block's original packed/dense GGUF tensor payloads "
+        "from mmap-backed RAM to CUDA. Connect directly to the GGUF Loader; "
+        "Gemma and conditioning are not required."
     )
 
-    def run(self, native_model, block_index):
+    def run(self, gguf_handle, block_index):
         import time
+        import numpy as np
         import torch
+        from .gguf_mmap import LTX2GGUFHandle
 
-        if not isinstance(native_model, LTX2NativeRuntime):
-            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        if not isinstance(gguf_handle, LTX2GGUFHandle):
+            raise TypeError("Input is not an LTX2_GGUF handle")
         if not torch.cuda.is_available():
             raise RuntimeError("Block swap test requires CUDA; CPU fallback is disabled")
 
-        blocks = native_model.model.transformer_blocks
         index = int(block_index)
-        if index < 0 or index >= len(blocks):
-            raise ValueError(f"Block index {index} is outside 0..{len(blocks) - 1}")
+        if index < 0 or index >= 48:
+            raise ValueError(f"Block index {index} is outside 0..47")
+        prefix = f"transformer_blocks.{index}."
+        infos = [info for info in gguf_handle.infos if info.name.startswith(prefix)]
+        if not infos:
+            raise RuntimeError(f"No GGUF tensors found for transformer block {index}")
 
-        block = blocks[index]
-        tensors = []
-        seen = set()
-        for tensor in list(block.parameters(recurse=True)) + list(block.buffers(recurse=True)):
-            if id(tensor) in seen or tensor.device.type == "meta":
-                continue
-            seen.add(id(tensor))
-            if tensor.device.type != "cpu":
-                raise RuntimeError(
-                    f"Block {index} contains a non-CPU source tensor ({tensor.device}); "
-                    "probe expects the mmap-backed CPU runtime."
-                )
-            tensors.append(tensor)
-
-        estimated = sum(t.numel() * t.element_size() for t in tensors)
+        total_bytes = sum(info.nbytes for info in infos)
         device = torch.device("cuda")
         free_before, total_vram = torch.cuda.mem_get_info(device)
-        allocated_before = torch.cuda.memory_allocated(device)
-        if estimated > int(free_before * 0.80):
-            report = "\n".join([
+        if total_bytes > int(free_before * 0.80):
+            return ("\n".join([
                 "LTX-2 NATIVE | BLOCK SWAP TEST",
                 f"Block: {index}/47",
-                f"CPU tensors: {len(tensors)}",
-                f"Estimated block payload: {estimated / (1024 ** 2):.1f} MiB",
+                f"GGUF tensors: {len(infos)}",
+                f"Packed/dense payload: {total_bytes / (1024 ** 2):.1f} MiB",
                 f"CUDA free before test: {free_before / (1024 ** 2):.1f} MiB",
                 "Result: SKIPPED (insufficient VRAM headroom)",
-                "Model weights modified: NO",
+                "Gemma encoder executed: NO",
+                "GGUF mmap payload modified: NO",
                 "Inference executed: NO",
-            ])
-            return (report,)
+            ]),)
 
         staged = []
         torch.cuda.reset_peak_memory_stats(device)
+        allocated_before = torch.cuda.memory_allocated(device)
         started = time.perf_counter()
         try:
             with torch.no_grad():
-                for tensor in tensors:
-                    staged.append(tensor.to(device=device, non_blocking=False))
+                for info in infos:
+                    mapped = np.asarray(gguf_handle.tensor_data(info.name))
+                    if not mapped.flags.c_contiguous:
+                        raise RuntimeError(f"{info.name}: mmap storage is not contiguous")
+                    raw = mapped.view(np.uint8).reshape(-1)
+                    if raw.nbytes != info.nbytes:
+                        raise RuntimeError(f"{info.name}: mmap byte count mismatch")
+                    staged.append(torch.from_numpy(raw).to(device=device, non_blocking=False))
             torch.cuda.synchronize(device)
             elapsed = time.perf_counter() - started
             allocated_after = torch.cuda.memory_allocated(device)
@@ -897,15 +894,17 @@ class LTX2NativeBlockSwapProbe:
             report = "\n".join([
                 "LTX-2 NATIVE | BLOCK SWAP TEST",
                 f"Block: {index}/47",
-                f"CPU tensors staged: {len(staged)}",
-                f"Estimated source payload: {estimated / (1024 ** 2):.1f} MiB",
+                f"GGUF tensors staged: {len(staged)}",
+                f"Packed/dense payload: {total_bytes / (1024 ** 2):.1f} MiB",
                 f"CUDA allocation increase: {(allocated_after - allocated_before) / (1024 ** 2):.1f} MiB",
                 f"CUDA peak increase: {(peak - allocated_before) / (1024 ** 2):.1f} MiB",
                 f"Transfer time: {elapsed:.3f} s",
-                f"Effective transfer rate: {estimated / max(elapsed, 1e-9) / (1024 ** 3):.2f} GiB/s",
+                f"Effective transfer rate: {total_bytes / max(elapsed, 1e-9) / (1024 ** 3):.2f} GiB/s",
                 f"Total CUDA VRAM: {total_vram / (1024 ** 2):.1f} MiB",
+                "Gemma encoder executed: NO",
+                "Conditioning required: NO",
+                "GGUF mmap payload modified: NO",
                 "Block forward executed: NO (transfer-only test)",
-                "Original mmap-backed weights modified: NO",
                 "CPU inference fallback: NO",
             ])
         finally:
@@ -913,10 +912,12 @@ class LTX2NativeBlockSwapProbe:
             torch.cuda.synchronize(device)
             torch.cuda.empty_cache()
         log.info(
-            "[LTX-2 NATIVE BLOCK-SWAP-TEST] block=%d bytes=%d transfer_s=%.4f",
-            index, estimated, elapsed,
+            "[LTX-2 NATIVE BLOCK-SWAP-TEST] block=%d tensors=%d bytes=%d transfer_s=%.4f",
+            index, len(infos), total_bytes, elapsed,
         )
         return (report,)
+
+
 
 
 NODE_CLASS_MAPPINGS = {
