@@ -11,6 +11,7 @@ from .gemma_encoder import encode_features, load_gemma
 from .connectors import encode_av_contexts
 from .conditioning import build_av_conditioning
 from .quant_linear import LTX2PackedKQuantLinear
+from .native_model import LTX2NativeModelAssemblyAudit
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
 
@@ -820,6 +821,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2AVTextConnectors": LTX2AVTextConnectors,
     "LTX2BuildConditioning": LTX2BuildConditioning,
     "LTX2NativePackedLinearProbe": LTX2NativePackedLinearProbe,
+    "LTX2NativeModelAssemblyAudit": LTX2NativeModelAssemblyAudit,
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
     "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
@@ -835,6 +837,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2AVTextConnectors": "LTX-2 Beta: AV Text Connectors",
     "LTX2BuildConditioning": "LTX-2 Beta: Build CONDITIONING",
     "LTX2NativePackedLinearProbe": "LTX-2 Native GGUF Packed Linear Probe",
+    "LTX2NativeModelAssemblyAudit": "LTX-2 Native GGUF Model Assembly Audit",
     "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
     "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
