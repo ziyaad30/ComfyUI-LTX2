@@ -882,7 +882,20 @@ class LTX2NativeRealLatentForwardProbe:
         allocated_before = torch.cuda.memory_allocated(device)
         started = time.perf_counter()
         output = None
+        progress = None
+        progress_hooks = []
+        completed_blocks = [0]
         try:
+            import comfy.utils
+            progress = comfy.utils.ProgressBar(len(model.transformer_blocks))
+
+            def _block_progress_hook(module, inputs, result):
+                completed_blocks[0] += 1
+                progress.update_absolute(completed_blocks[0], len(model.transformer_blocks))
+
+            for _block in model.transformer_blocks:
+                progress_hooks.append(_block.register_forward_hook(_block_progress_hook))
+
             with torch.inference_mode():
                 output = model(
                     [video, audio],
@@ -912,7 +925,7 @@ class LTX2NativeRealLatentForwardProbe:
                 f"Processed AV context: {tuple(context.shape)}",
                 f"Video tokens: {int(out_video.numel() // 4096)}",
                 f"Audio tokens: {int(out_audio.numel() // 2048)}",
-                f"Native blocks executed: {len(model.transformer_blocks)}/48",
+                f"Native blocks executed: {completed_blocks[0]}/48",
                 f"Timestep: {float(timestep):.4f}",
                 f"Frame rate: {float(frame_rate):.2f}",
                 f"Video output: {tuple(out_video.shape)}",
@@ -931,6 +944,8 @@ class LTX2NativeRealLatentForwardProbe:
                 "Test: NATIVE-REAL-LATENT-01",
             ])
         finally:
+            for _hook in progress_hooks:
+                _hook.remove()
             if output is not None:
                 del output
             del video, audio, context, attention_mask, video_timestep, audio_timestep
