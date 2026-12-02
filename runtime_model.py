@@ -5,6 +5,11 @@ from __future__ import annotations
 class LTX2NativeRuntime:
     """Container retaining the bound native model and its source GGUF mmap."""
 
+    def __init__(self, model, handle, report):
+        self.model = model
+        self.handle = handle
+        self.report = report
+
 
 def _make_operations(torch, comfy_ops):
     class LTX2RuntimeLinear(comfy_ops.manual_cast.Linear):
