@@ -84,6 +84,23 @@ The package currently registers the loader and diagnostic nodes:
 
 This section documents the original metadata-only loader foundation. The later INIT-06 milestones have since added mmap-backed runtime binding and CUDA Linear execution. A ComfyUI MODEL output, complete native AV forward, and sampler are still pending. Keep the existing B8 node pack as the known-good fallback until native generation is validated.
 
+## Native distilled AV sampler (BETA execution path)
+
+The node **LTX-2 Native GGUF KSampler** uses the explicit BETA-style generation path in `beta_sampler.py`, rather than ComfyUI's `LTXAVModel._forward()` for transformer execution.
+
+It accepts separate video and audio LATENT templates and returns separate video/audio LATENT outputs. The implementation ports BETA's:
+- seeded CUDA noise generation (video first, then audio using the same generator);
+- latent patchification and latent-derived positional coordinates;
+- checkpoint timestep/AdaLN projections and AV cross-attention gates;
+- video/audio caption projections from the two halves of the processed 7680-wide conditioning;
+- split RoPE and explicit streamed execution of all 48 AV transformer blocks;
+- independent video/audio output heads and latent unpatchification;
+- raw velocity -> X0 -> Euler update with the distilled sigma curve.
+
+For memory efficiency, the GGUF remains mmap-backed. Only the currently used linear matrix is staged to CUDA; transformer blocks are executed sequentially, and temporary block objects are released between blocks. Context projections and latent-derived RoPE are cached across denoising steps because they do not change with sigma. No CPU inference fallback or full-checkpoint staging is used.
+
+Workflow: connect the video and audio latent templates directly to the sampler. Do not concatenate them before sampling. Decode the two returned latent outputs through their respective video and audio VAE paths. Set `causal_temporal_positioning` to match the BETA workflow (default: false).
+
 ## Native key-layout audit
 
 Connect the loader's `gguf_handle` output to **LTX-2 Native GGUF Mapping Audit**
