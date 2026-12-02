@@ -5,7 +5,7 @@ GGUF loader and sampler work.
 
 ## Current status: INIT-04A — meta-only native LTXAV state-dict audit
 
-This first milestone registers two nodes:
+The package currently registers the loader and diagnostic nodes:
 
 - **LTX-2 Native GGUF Loader (Init)** — opens the GGUF with the gguf reader,
   retains its mmap-backed tensor directory, and validates the known LTX-2
@@ -19,6 +19,10 @@ This first milestone registers two nodes:
   the expected per-block tensor names used by ComfyUI's native `LTXAVModel`.
   It verifies eight major module families across all 48 blocks and selected
   global tensors; it does not instantiate the model or load weights.
+- **LTX-2 Native GGUF Meta Shape Audit** — builds the native ComfyUI LTXAV
+  module skeleton on the meta device and compares the complete expected
+  state-dict names and shapes against the GGUF directory, without allocating
+  parameter storage or reading tensor payloads.
 - The `LTX2_GGUF` handle now exposes `tensor_data(name)` and
   `iter_tensor_data(names=None)`. These return the reader's original tensor
   storage arrays directly, with no `tobytes()`, NumPy copy, dtype conversion,
