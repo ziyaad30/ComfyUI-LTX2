@@ -616,8 +616,10 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
     if not isinstance(mask,torch.Tensor) or mask.dtype!=torch.bool or tuple(mask.shape)!=tuple(context.shape[:2]): raise ValueError("Expected boolean attention_mask [B,T]")
     started=time.perf_counter()
     video,audio=_make_noise(video_template,audio_template,seed)
-    image_latent = video_template["samples"].to(device="cuda")
-    video_mask = _prepare_video_mask(video_template, image_latent)
+    video_mask = _prepare_video_mask(video_template, video_template["samples"])
+    image_latent = (
+        video_template["samples"].to(device="cuda") if video_mask is not None else None
+    )
     sigmas=_sigma_schedule(steps); handle=native_model.handle
     b=context.shape[0]
     if video["samples"].shape[0]!=b: raise ValueError("Latent and conditioning batch sizes differ")
