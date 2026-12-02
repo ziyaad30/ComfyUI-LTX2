@@ -695,12 +695,12 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
             av=ap.unpatchify(atok,channels=8,freq=16)
             if tuple(vv.shape)!=tuple(vs.shape) or tuple(av.shape)!=tuple(as_.shape): raise RuntimeError(f"Velocity latent shape mismatch: {tuple(vv.shape)} / {tuple(av.shape)}")
             next_v=[];next_a=[]
-            video_x0 = model_vs.float() - vv.float() * float(sigma)
+            video_x0 = (model_vs.float() - vv.float() * float(sigma)).to(vs.dtype).float()
             if video_mask is not None:
                 video_x0 = video_x0 * video_mask + image_latent.float() * (1.0 - video_mask)
             video_deriv = (vs.float() - video_x0) / float(sigma)
             next_v = (vs.float() + video_deriv * (float(sigma_next) - float(sigma))).to(vs.dtype)
-            audio_x0 = as_.float() - av.float() * float(sigma)
+            audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
             audio_deriv = (as_.float() - audio_x0) / float(sigma)
             next_a = (as_.float() + audio_deriv * (float(sigma_next) - float(sigma))).to(as_.dtype)
             if not torch.isfinite(next_v).all() or not torch.isfinite(next_a).all():
