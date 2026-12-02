@@ -963,7 +963,7 @@ class LTX2NativeSingleBlockForwardProbe:
         free_before, total_vram = torch.cuda.mem_get_info(device)
         reserve = 768 * 1024 * 1024
         if free_before < reserve:
-            return ("\\n".join([
+            return ("\n".join([
                 "LTX-2 NATIVE | SINGLE-BLOCK FORWARD TEST",
                 f"Block: {index}/{len(blocks)-1}",
                 f"CUDA free before test: {free_before / (1024 ** 2):.1f} MiB",
@@ -1067,7 +1067,7 @@ class LTX2NativeSingleBlockForwardProbe:
                 raise RuntimeError("Block returned an unexpected video/audio output")
             video_out, audio_out = output
             finite = bool(torch.isfinite(video_out).all() and torch.isfinite(audio_out).all())
-            report = "\\n".join([
+            report = "\n".join([
                 "LTX-2 NATIVE | SINGLE-BLOCK FORWARD TEST",
                 f"Block: {index}/{len(blocks)-1}",
                 f"Video output: {tuple(video_out.shape)}",
