@@ -1,13 +1,10 @@
 # ComfyUI-LTX2-Native
 
-## Current milestone: INIT-07 — native LTXAV transformer-block forward
+## Current milestone: INIT-08 — full native LTXAV forward integration
 
-**INIT-06C is PASS on the target GTX 1650.** The runtime binder successfully binds all 3,510 checkpoint tensors into ComfyUI's native `LTXAVModel` as CPU mmap-backed parameters. The three bound Linear probes all passed: Q3_K video self-attention, Q5_K video self-attention, and BF16 timestep embedding. Each reported maximum absolute difference `0` against its independent loader reference. Only the selected matrix was staged to CUDA for each forward; the full checkpoint was not copied or dequantized.
+**INIT-07 is PASS on the target GTX 1650.** The new `LTX-2 Native GGUF Transformer Block Probe` executed ComfyUI's real `BasicAVTransformerBlock` at `transformer_blocks.0` with tiny synthetic video/audio/context inputs. Video output `(1, 2, 4096)` and audio output `(1, 2, 2048)` were finite. CUDA allocation was 9.7 MiB before and 110.1 MiB peak during the probe. GGUF weights remained CPU mmap-backed and were staged per Linear forward; no full checkpoint copy/dequantization or CPU inference fallback occurred.
 
-INIT-06C validates runtime parameter binding and the tested individual Linear paths. It does **not** yet validate a complete transformer block, a full AV model forward, ComfyUI ModelPatcher/offload lifecycle, or sampling. INIT-07 will implement and validate a real native LTXAV transformer-block forward before sampler integration.
-
-A clean, independent ComfyUI custom-node package for the native LTX-2 19B
-GGUF loader and sampler work.
+This isolated test intentionally omits RoPE/positional embeddings and uses synthetic zero timestep modulation. It validates the block's executable attention/FFN paths, **not** production positional conditioning, full-sequence memory behaviour, ModelPatcher/offload lifecycle, or end-to-end denoising. INIT-08 will integrate the real model-level forward inputs before sampler integration.
 
 ## Completed foundation: INIT-04B — GGUF/native state mapping diagnostics
 
