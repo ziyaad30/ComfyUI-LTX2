@@ -682,6 +682,7 @@ class LTX2NativePackedLinearProbe:
             "projection": ([
                 "Q3_K | transformer_blocks.10.attn1.to_q.weight",
                 "Q5_K | transformer_blocks.0.attn1.to_q.weight",
+                "Q3_K | first rectangular matrix (auto)",
             ],),
         }}
 
@@ -707,7 +708,22 @@ class LTX2NativePackedLinearProbe:
                 "transformer_blocks.0.attn1.to_q.weight", "Q5_K", Q5_K
             ),
         }
-        tensor_name, expected_quant, decoder = cases[projection]
+        if projection == "Q3_K | first rectangular matrix (auto)":
+            candidates = [
+                info for info in gguf_handle.infos
+                if info.ggml_type == "Q3_K"
+                and len(info.shape) == 2
+                and info.shape[0] != info.shape[1]
+                and info.shape[0] % 256 == 0
+                and info.name.endswith(".weight")
+                and info.name.startswith("transformer_blocks.")
+            ]
+            if not candidates:
+                raise RuntimeError("No rectangular Q3_K transformer weight found")
+            selected = sorted(candidates, key=lambda item: item.name)[0]
+            tensor_name, expected_quant, decoder = selected.name, "Q3_K", Q3_K
+        else:
+            tensor_name, expected_quant, decoder = cases[projection]
         info = gguf_handle.tensor_info(tensor_name)
         if info.ggml_type != expected_quant:
             raise ValueError(
@@ -716,10 +732,14 @@ class LTX2NativePackedLinearProbe:
         if len(info.shape) != 2:
             raise ValueError(f"{tensor_name}: expected rank-2 tensor, got {info.shape}")
         in_features, out_features = map(int, info.shape)
-        if (in_features, out_features) != (4096, 4096):
+        if projection != "Q3_K | first rectangular matrix (auto)" and (
+            (in_features, out_features) != (4096, 4096)
+        ):
             raise ValueError(
                 f"{tensor_name}: expected GGUF [4096,4096], got {info.shape}"
             )
+        if projection == "Q3_K | first rectangular matrix (auto)" and in_features == out_features:
+            raise RuntimeError("Automatic rectangular Q3_K selection returned a square tensor")
         if not torch.cuda.is_available():
             raise RuntimeError("Packed Linear probe requires CUDA; CPU fallback is disabled")
 
@@ -768,6 +788,7 @@ class LTX2NativePackedLinearProbe:
             f"Native Linear dimensions [out,in]: [{out_features},{in_features}]",
             f"Packed mmap bytes: {info.nbytes:,}",
             f"Input vectors: {tokens}",
+            f"Logical matrix orientation: [out={out_features}, in={in_features}] (no dense transpose created)",
             f"Maximum absolute difference: {max_abs:.9g}",
             "Tolerance: rtol=1e-4, atol=1e-4",
             f"Independent CPU reference: {'PASS' if passed else 'FAIL'}",
