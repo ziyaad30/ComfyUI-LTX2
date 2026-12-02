@@ -11,6 +11,50 @@ class LTX2NativeRuntime:
         self.report = report
 
 
+class LTX2WorkingSetTrimmer:
+    """Trim pageable CPU working-set pages after completed LTXAV blocks on Windows."""
+
+    def __init__(self, interval=15):
+        import threading
+        self.interval = max(1, min(48, int(interval)))
+        self.completed = 0
+        self.lock = threading.Lock()
+        self.trim_count = 0
+        self.last_error = None
+
+    def __call__(self, module, inputs, output):
+        with self.lock:
+            self.completed += 1
+            if self.completed % self.interval:
+                return
+            self.trim()
+
+    def trim(self):
+        import gc
+        import os
+        gc.collect()
+        if os.name != "nt":
+            self.last_error = "Windows working-set trim unavailable on this platform"
+            return False
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            process = kernel32.GetCurrentProcess()
+            psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+            psapi.EmptyWorkingSet.restype = ctypes.c_int
+            if not psapi.EmptyWorkingSet(process):
+                code = ctypes.get_last_error()
+                raise OSError(code, ctypes.FormatError(code))
+            self.trim_count += 1
+            self.last_error = None
+            return True
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            return False
+
+
 def _make_operations(torch, comfy_ops):
     class LTX2RuntimeLinear(comfy_ops.manual_cast.Linear):
         def __init__(self, in_features, out_features, bias=True, device=None, dtype=None):
@@ -223,6 +267,13 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
     model._ltx2_gguf_handle = handle
     model._ltx2_conditioning_dim = conditioning_dim
     model._ltx2_bound_tensor_count = len(bound)
+    # Release pageable GGUF-backed working-set pages during the real 48-block
+    # forward, not merely after an entire denoising pass has completed.
+    trimmer = LTX2WorkingSetTrimmer(interval=15)
+    model._ltx2_working_set_trimmer = trimmer
+    model._ltx2_block_trim_hooks = [
+        block.register_forward_hook(trimmer) for block in model.transformer_blocks
+    ]
     model._ltx2_quantized_linear_count = quant_count
     model._ltx2_runtime_linear_class = RuntimeLinear
     report = "\n".join([
@@ -241,6 +292,7 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
         "GGUF payload copy: NO",
         "Full checkpoint RAM copy: NO",
         "CUDA weight allocation: NO",
+        "Block memory trim: Windows process working set every 15 completed blocks",
         "Inference executed: NO",
         "Test: INIT-06C",
     ])
