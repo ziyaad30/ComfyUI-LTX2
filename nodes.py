@@ -489,6 +489,87 @@ class LTX2NativeGGUFMetaShapeAudit:
             ),)
 
 
+class LTX2NativeGGUFConditioningPathAudit:
+    """Check whether supplied conditioning dimensions bypass native text connectors."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "gguf_handle": ("LTX2_GGUF",),
+            "conditioning": ("CONDITIONING",),
+        }}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "audit"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Conditioning Path Audit"
+
+    def audit(self, gguf_handle, conditioning):
+        if not isinstance(gguf_handle, LTX2GGUFHandle):
+            raise TypeError("Input is not an LTX2_GGUF handle")
+        try:
+            import torch
+            import comfy.ops
+            from comfy.ldm.lightricks.av_model import LTXAVModel
+
+            class MetaAuditLinear(torch.nn.Linear):
+                def reset_parameters(self):
+                    pass
+
+            class MetaAuditOps:
+                Linear = MetaAuditLinear
+                RMSNorm = comfy.ops.disable_weight_init.RMSNorm
+                LayerNorm = comfy.ops.disable_weight_init.LayerNorm
+
+            model = LTXAVModel(
+                dtype=torch.float32,
+                device=torch.device("meta"),
+                operations=MetaAuditOps,
+            )
+
+            if not isinstance(conditioning, (list, tuple)) or not conditioning:
+                raise TypeError("Conditioning must be a non-empty ComfyUI CONDITIONING value")
+            context = conditioning[0][0]
+            if not isinstance(context, torch.Tensor) or context.ndim < 2:
+                raise TypeError("conditioning[0][0] must be a tensor with at least 2 dimensions")
+
+            context_dim = int(context.shape[-1])
+            cross_dim = int(getattr(model, "cross_attention_dim"))
+            audio_cross_dim = int(getattr(model, "audio_cross_attention_dim"))
+            caption_channels = int(getattr(model, "caption_channels"))
+            bypass_dims = sorted({cross_dim + audio_cross_dim, caption_channels * 2})
+            bypass = context_dim in bypass_dims
+            lines = [
+                "LTX-2 NATIVE GGUF | CONDITIONING PATH AUDIT",
+                f"GGUF tensors: {gguf_handle.tensor_count}",
+                f"Conditioning tensor shape: {tuple(int(x) for x in context.shape)}",
+                f"Conditioning feature dimension: {context_dim}",
+                f"Native cross_attention_dim: {cross_dim}",
+                f"Native audio_cross_attention_dim: {audio_cross_dim}",
+                f"Native caption_channels: {caption_channels}",
+                f"preprocess_text_embeds bypass dimensions: {bypass_dims}",
+                f"Connector bypass for supplied conditioning: {'YES' if bypass else 'NO'}",
+                f"Video embedding connector required by native preprocessing: {'NO' if bypass else 'YES'}",
+                f"Audio embedding connector required by native preprocessing: {'NO' if bypass else 'YES'}",
+                "Important: this audits the supplied conditioning tensor shape; it does not execute the model.",
+                "Model device: META",
+                "Parameter storage allocated: NO",
+                "GGUF tensor payloads read: NO",
+                "CUDA allocation: NO",
+            ]
+            del model
+            return ("\\n".join(lines),)
+        except Exception as exc:
+            log.exception("[LTX-2 NATIVE INIT-05A] conditioning path audit failed")
+            return ((
+                "LTX-2 NATIVE GGUF | CONDITIONING PATH AUDIT\\n"
+                f"Audit execution: FAIL\\n{type(exc).__name__}: {exc}\\n"
+                "No CPU or CUDA fallback was attempted."
+            ),)
+
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
@@ -496,6 +577,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2NativeGGUFMappingAudit": LTX2NativeGGUFMappingAudit,
     "LTX2NativeGGUFBlockShapeAudit": LTX2NativeGGUFBlockShapeAudit,
     "LTX2NativeGGUFMetaShapeAudit": LTX2NativeGGUFMetaShapeAudit,
+    "LTX2NativeGGUFConditioningPathAudit": LTX2NativeGGUFConditioningPathAudit,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -505,4 +587,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeGGUFMappingAudit": "LTX-2 Native GGUF Mapping Audit",
     "LTX2NativeGGUFBlockShapeAudit": "LTX-2 Native GGUF Block Shape Audit",
     "LTX2NativeGGUFMetaShapeAudit": "LTX-2 Native GGUF Meta Shape Audit",
+    "LTX2NativeGGUFConditioningPathAudit": "LTX-2 Native GGUF Conditioning Path Audit",
 }
