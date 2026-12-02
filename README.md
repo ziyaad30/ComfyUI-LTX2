@@ -3,7 +3,7 @@
 A clean, independent ComfyUI custom-node package for the native LTX-2 19B
 GGUF loader and sampler work.
 
-## Current status: INIT-02B — live mmap tensor probe
+## Current status: INIT-03A — native LTXAV key-layout audit
 
 This first milestone registers two nodes:
 
@@ -15,6 +15,10 @@ This first milestone registers two nodes:
 - **LTX-2 Native GGUF Tensor Probe** — selects one real Q3_K, Q5_K, BF16, or
   F32 tensor and validates its mmap-backed storage size without converting or
   copying the payload.
+- **LTX-2 Native GGUF Mapping Audit** — checks whether the checkpoint exposes
+  the expected per-block tensor names used by ComfyUI's native `LTXAVModel`.
+  It verifies eight major module families across all 48 blocks and selected
+  global tensors; it does not instantiate the model or load weights.
 - The `LTX2_GGUF` handle now exposes `tensor_data(name)` and
   `iter_tensor_data(names=None)`. These return the reader's original tensor
   storage arrays directly, with no `tobytes()`, NumPy copy, dtype conversion,
@@ -26,6 +30,14 @@ they do not copy tensor payloads, allocate CUDA memory, or perform inference.
 The next milestone is native ComfyUI MODEL construction and fused Q3_K/Q5_K
 Linear execution. Do not remove the existing B8 node pack until that
 MODEL loader and a one-step native forward have been validated.
+
+## Native key-layout audit
+
+Connect the loader's `gguf_handle` output to **LTX-2 Native GGUF Mapping Audit**
+and run it. Each of the eight transformer module families should report `48/48`
+and every listed global tensor should report `PASS`. This is a name-layout
+compatibility check against ComfyUI's LTXAV module structure, not proof of
+complete state-dict compatibility or a successful model forward.
 
 ## Runtime probe
 
