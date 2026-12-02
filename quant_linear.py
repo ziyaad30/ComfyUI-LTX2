@@ -89,7 +89,7 @@ class LTX2DenseLinear:
         if raw.nbytes != info.nbytes:
             raise RuntimeError(f"{tensor_name}: mmap byte view size mismatch")
         dtype_name, numpy_dtype, torch_dtype = DENSE_TYPES[kind]
-        values = np.frombuffer(raw.tobytes(), dtype=numpy_dtype)
+        values = np.frombuffer(raw, dtype=numpy_dtype)
         if kind == 30:
             weight = torch.from_numpy(values.copy()).view(torch.bfloat16)
             if str(device).startswith("cuda") and torch.cuda.get_device_capability(torch.device(device))[0] < 8:
@@ -255,7 +255,7 @@ def _read_dense_bias_from_handle(handle, tensor_name, out_features, device, targ
         raise ValueError(f"{tensor_name}: bias payload byte count mismatch")
     raw = np.asarray(handle.tensor_data(tensor_name)).view(np.uint8).reshape(-1)
     dtype_name, numpy_dtype, _ = DENSE_TYPES[kind]
-    values = np.frombuffer(raw.tobytes(), dtype=numpy_dtype)
+    values = np.frombuffer(raw, dtype=numpy_dtype)
     if kind == 30:
         bias = torch.from_numpy(values.copy()).view(torch.bfloat16)
     else:
