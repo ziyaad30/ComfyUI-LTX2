@@ -17,63 +17,21 @@ VIDEO_HEAD_DIM=128
 AUDIO_HEAD_DIM=64
 NORM_EPS=1e-5
 ACTIVATION_NORM_EPS=1e-6
-"""BETA-compatible streamed AV block execution over mmap-backed GGUF weights."""
-from __future__ import annotations
-
-import numpy as np
-import torch
-import torch.nn.functional as F
-
-from .quant_linear import LTX2DenseLinear, LTX2PackedKQuantLinear
-GGML_TYPES = {0: "F32", 30: "BF16", 11: "Q3_K", 13: "Q5_K"}
-DENSE_TYPES = {0: ("F32", np.dtype("<f4")), 30: ("BF16", np.dtype("<u2"))}
-def _entry(reader, name):
-    info = reader.tensor_info(name)
-    kind = {"F32": 0, "BF16": 30, "Q3_K": 11, "Q5_K": 13}.get(info.ggml_type)
+GGML_TYPES={0:"F32",30:"BF16",11:"Q3_K",13:"Q5_K"}
+DENSE_TYPES={0:("F32",np.dtype("<f4")),30:("BF16",np.dtype("<u2"))}
+def _entry(reader,name):
+    info=reader.tensor_info(name)
+    kind={"F32":0,"BF16":30,"Q3_K":11,"Q5_K":13}.get(info.ggml_type)
     if kind is None: raise ValueError(f"{name}: unsupported GGUF type {info.ggml_type}")
-    return name, info.shape, kind, 0
-def _dense_array(reader, name):
-    _, dims, kind, _ = _entry(reader, name)
+    return name,info.shape,kind,0
+def _dense_array(reader,name):
+    _,dims,kind,_=_entry(reader,name)
     if kind not in DENSE_TYPES: raise ValueError(f"{name}: expected F32/BF16 dense parameter")
-    raw = np.asarray(reader.tensor_data(name)).view(np.uint8).reshape(-1)
-    values = np.frombuffer(raw, dtype=DENSE_TYPES[kind][1]).copy()
-    tensor = torch.from_numpy(values)
-    tensor = tensor.view(torch.bfloat16).float() if kind == 30 else tensor.float()
-    return tensor, tuple(int(d) for d in dims), GGML_TYPES[kind]
-
-
-VIDEO_DIM = 4096
-AUDIO_DIM = 2048
-CAPTION_DIM = 3840
-HEADS = 32
-VIDEO_HEAD_DIM = 128
-AUDIO_HEAD_DIM = 64
-NORM_EPS = 1e-5
-ACTIVATION_NORM_EPS = 1e-6
-
-
-def _entry(reader, name):
-    matches = [item for item in reader.tensors if item[0] == name]
-    if len(matches) != 1:
-        raise KeyError(f"Expected one GGUF tensor {name!r}; found {len(matches)}")
-    return matches[0]
-
-
-def _dense_array(reader, name):
-    tensor_name, dims, kind, _ = _entry(reader, name)
-    if kind not in DENSE_TYPES:
-        raise ValueError(
-            f"{tensor_name}: expected F32/BF16 dense parameter, got "
-            f"{GGML_TYPES.get(kind, kind)}"
-        )
-    payload = reader.read_tensor_payload(tensor_name)
-    raw = np.frombuffer(payload["data"], dtype=DENSE_TYPES[kind][1]).copy()
-    if kind == 30:
-        values = torch.from_numpy(raw).view(torch.bfloat16).float()
-    else:
-        values = torch.from_numpy(raw).float()
-    return values, tuple(int(d) for d in dims), GGML_TYPES[kind]
-
+    raw=np.asarray(reader.tensor_data(name)).view(np.uint8).reshape(-1)
+    values=np.frombuffer(raw,dtype=DENSE_TYPES[kind][1]).copy()
+    tensor=torch.from_numpy(values)
+    tensor=tensor.view(torch.bfloat16).float() if kind==30 else tensor.float()
+    return tensor,tuple(int(d) for d in dims),GGML_TYPES[kind]
 
 class GGUFBlockWeights:
     """One-block GGUF projection runner; matrix payloads are staged one at a time."""
@@ -677,3 +635,83 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
         del setup
         gc.collect(); torch.cuda.empty_cache()
     return ({**video,"samples":vs},{**audio,"samples":as_})
+
+def _rope(coords, dim, heads, max_pos):
+    # Match ComfyUI's LTXBaseModel._precompute_freqs_cis implementation.
+    # apply_rotary_emb expects (rotation_matrix, split_mode), not separate
+    # cosine/sine tensors.
+    from comfy.ldm.lightricks.model import (
+        generate_freq_grid_np,
+        generate_freqs,
+        freqs_cis_matrix,
+    )
+    coords = coords.to(device="cpu", dtype=torch.float32)
+    indices = generate_freq_grid_np(10000.0, coords.shape[1], dim)
+    freqs = generate_freqs(indices, coords, max_pos, False)
+    pad_size = dim // 2 - freqs.shape[-1]
+    if pad_size < 0:
+        raise ValueError(
+            f"RoPE frequency width {freqs.shape[-1]} exceeds target {dim // 2}"
+        )
+    return freqs_cis_matrix(
+        freqs,
+        pad_size,
+        True,
+        heads,
+        torch.float32,
+    )[0].to(device="cuda"), True
+
+
+
+
+def _adaln(weights, prefix, t, width, count, multiplier=1000.0):
+    from comfy.ldm.lightricks.model import get_timestep_embedding
+    b = t.shape[0]
+    t = t.reshape(b, -1) * multiplier
+    emb = get_timestep_embedding(t.flatten(), 256, flip_sin_to_cos=True,
+                                 downscale_freq_shift=0.0, scale=1.0).to("cuda", torch.float32)
+    h = weights.global_linear(f"{prefix}.emb.timestep_embedder.linear_1.weight", emb, 256, width)
+    h = F.silu(h)
+    h = weights.global_linear(f"{prefix}.emb.timestep_embedder.linear_2.weight", h, width, width)
+    h = F.silu(h)
+    y = weights.global_linear(f"{prefix}.linear.weight", h, width, count * width)
+    del emb, h
+    return y.reshape(b, -1, count, width)
+
+
+def _expand(x, n):
+    # Keep scalar/per-sample timesteps compressed. The block's AdaLN additions
+    # broadcast across tokens, matching ComfyUI CompressedTimestep behaviour.
+    if x.shape[1] not in (1, n):
+        raise ValueError(f"AdaLN timestep count {x.shape[1]} cannot cover {n} tokens")
+    return x.contiguous()
+
+
+def _make_modulation(w, b, nv, na, t, video_timestep_values=None):
+    if video_timestep_values is None:
+        tv = torch.full((b, 1), float(t), device="cuda", dtype=torch.float32)
+    else:
+        tv = video_timestep_values.to(device="cuda", dtype=torch.float32).reshape(b, -1)
+        if tv.shape[1] != nv:
+            raise ValueError(f"Video timestep mask has {tv.shape[1]} tokens; expected {nv}")
+    ta = torch.full((b, 1), float(t), device="cuda", dtype=torch.float32)
+    video_gate_t = ta
+    audio_gate_t = tv.max(dim=1, keepdim=True).values
+    m = {
+        "video_timestep": _adaln(w, "adaln_single", tv, VIDEO_DIM, 6),
+        "audio_timestep": _adaln(w, "audio_adaln_single", ta, AUDIO_DIM, 6),
+        "video_cross_scale_shift": _adaln(w, "av_ca_video_scale_shift_adaln_single", tv, VIDEO_DIM, 4),
+        "audio_cross_scale_shift": _adaln(w, "av_ca_audio_scale_shift_adaln_single", ta, AUDIO_DIM, 4),
+        "video_cross_gate": _adaln(w, "av_ca_a2v_gate_adaln_single", video_gate_t, VIDEO_DIM, 1, 1.0),
+        "audio_cross_gate": _adaln(w, "av_ca_v2a_gate_adaln_single", audio_gate_t, AUDIO_DIM, 1, 1.0),
+    }
+    for key, n in (("video_timestep",nv),("video_cross_scale_shift",nv),("video_cross_gate",nv),
+                   ("audio_timestep",na),("audio_cross_scale_shift",na),("audio_cross_gate",na)):
+        m[key] = _expand(m[key], n)
+    return m
+
+
+
+
+
+
