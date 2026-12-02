@@ -179,3 +179,12 @@ A runtime loader must implement the correct GGUF-to-native matrix orientation
 without materializing full dequantized copies. This audit is metadata-only and
 does not yet validate weight loading, quantized Linear execution, or inference.
 
+
+
+## INIT-05A — Conditioning path audit
+
+New node: **LTX-2 Native GGUF Conditioning Path Audit**.
+
+Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` and the workflow's actual text `CONDITIONING` output to this audit. It inspects the supplied conditioning tensor's final feature dimension against the installed native LTXAV model's bypass dimensions used by `preprocess_text_embeds()`. A bypass means the native video/audio embedding connectors are not called for that conditioning tensor; otherwise those connector modules are required.
+
+This is a shape/path audit only. It does not execute the model, read GGUF tensor payloads, allocate model weights, or use CUDA. It audits the first conditioning entry's tensor (`conditioning[0][0]`); run it on the actual positive conditioning that will feed the sampler.
