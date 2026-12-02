@@ -140,3 +140,12 @@ GGUF block-0 names. This distinguishes an incomplete or differently configured
 native model skeleton from a GGUF key-alias problem. The audit remains meta-only:
 it does not read tensor payloads, transpose tensors, allocate model weights, or
 allocate CUDA memory.
+
+
+### INIT-04D — AIMDO-safe meta Linear registration
+
+The meta state-dict audit uses a dedicated Linear implementation that registers
+weight and bias Parameters on the meta device. This avoids ComfyUI's AIMDO
+lazy-loading optimization, which may intentionally leave Linear weight/bias
+unset during model construction and therefore omit them from `state_dict()`.
+The audit still allocates no parameter storage and reads no GGUF payloads.
