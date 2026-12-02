@@ -741,7 +741,7 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                 "post-blocks=%.2fs | step-total=%.2fs",
                 si + 1, int(steps), prep_elapsed, blocks_elapsed, group_mean,
                 max(block_group_times, default=0.0),
-                max(0.0, step_elapsed - (post_blocks_started - step_started)),
+                max(0.0, step_elapsed - prep_elapsed - blocks_elapsed),
                 step_elapsed,
             )
     finally:
