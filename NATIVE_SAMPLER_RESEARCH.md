@@ -60,7 +60,7 @@ The node should accept standard positive/negative `CONDITIONING` and one combine
 
 - Loader smoke test: model detection, tensor count, quant inventory, mmap lifetime; no inference.
 - [x] INIT-06C runtime binding and bound Linear tests: Q3_K, Q5_K, and BF16 against independent references; CUDA-only selected-matrix execution.
-- [ ] INIT-07 native transformer-block forward: exercise the real video/audio block paths, verify shapes and finite outputs, and validate memory behaviour before a full-model denoising step.
+- [ ] INIT-07 native transformer-block forward: implemented as `LTX-2 Native GGUF Transformer Block Probe`; user GPU execution still required. It runs the real first ComfyUI `BasicAVTransformerBlock` with tiny synthetic video/audio/context tensors, all attention and FFN paths enabled, CUDA-only, and reports output shapes, finiteness and peak allocated VRAM.
 - Native sampler: 1-step, then full distilled schedule; verify masks, audio/video alignment, progress and output metadata.
 - Memory/performance: peak VRAM, process RAM, file I/O, per-step timing and full generation timing on the GTX 1650.
 
