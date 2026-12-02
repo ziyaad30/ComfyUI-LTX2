@@ -43,7 +43,11 @@ class LTX2EulerLoop:
         with torch.inference_mode():
             for index in range(total_steps):
                 sigma = sigmas[index]
-                denoised = model_k(samples, sigma, **extra_args)
+                # calc_cond_batch concatenates per-sample timesteps, so the
+                # custom Euler loop must expand the scalar schedule value.
+                batch_size = int(noise.shape[0])
+                timestep = sigma.reshape(1).expand(batch_size)
+                denoised = model_k(samples, timestep, **extra_args)
                 if callback is not None:
                     callback(index, denoised, samples, total_steps)
                 delta = (samples - denoised) / sigma
