@@ -905,7 +905,7 @@ class LTX2NativeRealLatentForwardProbe:
                 raise RuntimeError("Native LTXAV forward returned NaN/Inf")
             elapsed = time.perf_counter() - started
             peak = torch.cuda.max_memory_allocated(device)
-            report = "\\n".join([
+            report = "\n".join([
                 "LTX-2 NATIVE | REAL-LATENT FORWARD TEST",
                 f"Video latent: {tuple(video.shape)}",
                 f"Audio latent: {tuple(audio.shape)}",
