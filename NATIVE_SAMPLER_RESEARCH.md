@@ -7,7 +7,7 @@ Base: `LTX-2-19b-performance`
 
 Replace the isolated B8 denoising loop with ComfyUI's native LTXAV model and sampling infrastructure, while keeping the 19B Q3_K/Q5_K GGUF checkpoint memory-mapped and executing quantised linear layers with the already validated fused kernels.
 
-Architecture research plus staged implementation. GPU validation completed through INIT-06C on the target GTX 1650: all 3,510 runtime weights bind from the GGUF mmap, and the Q3_K, Q5_K, and BF16 bound Linear probes pass with zero maximum absolute difference against independent references. A complete transformer-block forward and sampler are not yet validated.
+Architecture research plus staged implementation. GPU validation completed through INIT-07 on the target GTX 1650: all 3,510 runtime weights bind from the GGUF mmap; Q3_K, Q5_K, and BF16 bound Linear probes pass with zero maximum absolute difference against independent references; and the real ComfyUI `BasicAVTransformerBlock` forward executes with finite video/audio outputs. The isolated block probe omits RoPE and uses synthetic zero timestep modulation; full model-level forward and sampler are not yet validated.
 
 ## Findings from the current LTX-2 branch
 
@@ -60,7 +60,8 @@ The node should accept standard positive/negative `CONDITIONING` and one combine
 
 - Loader smoke test: model detection, tensor count, quant inventory, mmap lifetime; no inference.
 - [x] INIT-06C runtime binding and bound Linear tests: Q3_K, Q5_K, and BF16 against independent references; CUDA-only selected-matrix execution.
-- [ ] INIT-07 native transformer-block forward: implemented as `LTX-2 Native GGUF Transformer Block Probe`; user GPU execution still required. It runs the real first ComfyUI `BasicAVTransformerBlock` with tiny synthetic video/audio/context tensors, all attention and FFN paths enabled, CUDA-only, and reports output shapes, finiteness and peak allocated VRAM.
+- [x] INIT-07 native transformer-block forward: PASS on the target GTX 1650. `LTX-2 Native GGUF Transformer Block Probe` executed the real first ComfyUI `BasicAVTransformerBlock`; video `(1, 2, 4096)` and audio `(1, 2, 2048)` outputs were finite; CUDA peak allocated 110.1 MiB. Synthetic zero timestep modulation and omitted RoPE are explicit limitations of this isolated probe.
+- [ ] INIT-08 full native LTXAV model forward: integrate actual model-level video/audio inputs, timestep embeddings, positional embeddings and production conditioning before sampler integration.
 - Native sampler: 1-step, then full distilled schedule; verify masks, audio/video alignment, progress and output metadata.
 - Memory/performance: peak VRAM, process RAM, file I/O, per-step timing and full generation timing on the GTX 1650.
 
