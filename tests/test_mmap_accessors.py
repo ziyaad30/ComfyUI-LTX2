@@ -12,7 +12,6 @@ import pathlib
 import sys
 import types
 import unittest
-from dataclasses import dataclass
 from unittest.mock import patch
 
 
@@ -29,7 +28,11 @@ def load_module():
         spec = importlib.util.spec_from_file_location("_ltx2_gguf_mmap_test", MODULE_PATH)
         module = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
-        spec.loader.exec_module(module)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(spec.name, None)
     return module
 
 
