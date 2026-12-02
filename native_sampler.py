@@ -175,11 +175,21 @@ class LTX2NativeKSampler:
                     )
                     # This is the raw LTXAVModel output, before BaseModel's
                     # model_sampling.calculate_denoised conversion.
-                    velocity = diffusion_model(
+                    # Call the implementation directly. The public forward() runs
+                    # ComfyUI WrapperExecutor hooks, which can rewrite conditioning
+                    # masks; the BETA path calls the native model without those wrappers.
+                    # Reassert numeric dtype at the final call boundary.
+                    numeric_attention_mask = attention_mask.to(device="cuda", dtype=torch.float32)
+                    if not torch.is_floating_point(numeric_attention_mask):
+                        raise TypeError(
+                            "Native LTXAV attention mask must be floating point, got "
+                            + str(numeric_attention_mask.dtype)
+                        )
+                    velocity = diffusion_model._forward(
                         samples,
                         timestep,
                         context=context,
-                        attention_mask=attention_mask,
+                        attention_mask=numeric_attention_mask,
                         frame_rate=float(frame_rate),
                         transformer_options={},
                     )
