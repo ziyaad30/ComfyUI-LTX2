@@ -145,7 +145,7 @@ def _mapped_tensor(handle, name, target_shape, torch, np):
     return value.reshape(tuple(target_shape))
 
 
-def bind_native_model(handle, conditioning, *, model_dtype=None):
+def bind_native_model(handle, conditioning, *, model_dtype=None, trim_interval_blocks=15):
     """Build real LTXAVModel and bind all checkpoint tensors as read-only mmap views."""
     import warnings
     import numpy as np
@@ -269,7 +269,8 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
     model._ltx2_bound_tensor_count = len(bound)
     # Release pageable GGUF-backed working-set pages during the real 48-block
     # forward, not merely after an entire denoising pass has completed.
-    trimmer = LTX2WorkingSetTrimmer(interval=15)
+    trim_interval_blocks = max(1, min(48, int(trim_interval_blocks)))
+    trimmer = LTX2WorkingSetTrimmer(interval=trim_interval_blocks)
     model._ltx2_working_set_trimmer = trimmer
     model._ltx2_block_trim_hooks = [
         block.register_forward_hook(trimmer) for block in model.transformer_blocks
@@ -292,7 +293,7 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
         "GGUF payload copy: NO",
         "Full checkpoint RAM copy: NO",
         "CUDA weight allocation: NO",
-        "Block memory trim: Windows process working set every 15 completed blocks",
+        f"Block memory trim: Windows process working set every {trim_interval_blocks} completed blocks",
         "Inference executed: NO",
         "Test: INIT-06C",
     ])
@@ -302,7 +303,11 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
 class LTX2NativeRuntimeBinder:
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"gguf_handle": ("LTX2_GGUF",), "conditioning": ("CONDITIONING",)}}
+        return {"required": {
+            "gguf_handle": ("LTX2_GGUF",),
+            "conditioning": ("CONDITIONING",),
+            "trim_interval_blocks": ("INT", {"default": 15, "min": 1, "max": 48, "step": 1}),
+        }}
 
     RETURN_TYPES = ("LTX2_NATIVE_MODEL", "STRING")
     RETURN_NAMES = ("native_model", "report")
@@ -311,8 +316,10 @@ class LTX2NativeRuntimeBinder:
     TITLE = "LTX-2 Native GGUF Runtime Binder"
     DESCRIPTION = "Binds all GGUF weights into ComfyUI's native LTXAV module tree as read-only mmap-backed CPU parameters. No payload copies or CUDA allocation."
 
-    def bind(self, gguf_handle, conditioning):
-        runtime = bind_native_model(gguf_handle, conditioning)
+    def bind(self, gguf_handle, conditioning, trim_interval_blocks):
+        runtime = bind_native_model(
+            gguf_handle, conditioning, trim_interval_blocks=trim_interval_blocks
+        )
         return (runtime, runtime.report)
 
 
