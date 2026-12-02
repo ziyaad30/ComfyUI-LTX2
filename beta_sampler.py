@@ -580,7 +580,9 @@ def _prepare_video_mask(video_template, samples):
     from comfy.utils import reshape_mask
     mask = reshape_mask(raw_mask, samples.shape).to(device="cuda", dtype=torch.float32)
     try:
-        mask = torch.broadcast_to(mask, samples.shape).contiguous()
+        broadcast_shape = torch.broadcast_shapes(tuple(mask.shape), tuple(samples.shape))
+        if tuple(broadcast_shape) != tuple(samples.shape):
+            raise RuntimeError("mask broadcast does not match latent shape")
     except RuntimeError as exc:
         raise ValueError(
             f"video_latent.noise_mask shape {tuple(raw_mask.shape)} cannot cover "
