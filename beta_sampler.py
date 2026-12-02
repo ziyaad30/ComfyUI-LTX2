@@ -4,6 +4,8 @@ separate video/audio output heads, unpatchify, and raw-velocity Euler.
 """
 from __future__ import annotations
 import gc
+import logging
+import time
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -17,6 +19,7 @@ VIDEO_HEAD_DIM=128
 AUDIO_HEAD_DIM=64
 NORM_EPS=1e-5
 ACTIVATION_NORM_EPS=1e-6
+log=logging.getLogger(__name__)
 GGML_TYPES={0:"F32",30:"BF16",11:"Q3_K",13:"Q5_K"}
 DENSE_TYPES={0:("F32",np.dtype("<f4")),30:("BF16",np.dtype("<u2"))}
 def _entry(reader,name):
@@ -566,6 +569,7 @@ def _sigma_schedule(steps):
     vals[0]=base[0]; vals[-1]=base[-1]
     return tuple(vals)
 
+@torch.inference_mode()
 def sample_beta(native_model,positive,video_template,audio_template,steps,frame_rate,seed,causal_temporal_positioning=False):
     if not isinstance(native_model,LTX2NativeRuntime): raise TypeError("Expected native GGUF runtime")
     if not torch.cuda.is_available(): raise RuntimeError("CUDA required; CPU fallback disabled")
@@ -573,6 +577,7 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
     context=positive[0][0]; metadata=positive[0][1] if len(positive[0])>1 else {}; mask=metadata.get("attention_mask")
     if not isinstance(context,torch.Tensor) or context.ndim!=3 or context.shape[-1]!=7680: raise ValueError("Expected AV context [B,T,7680]")
     if not isinstance(mask,torch.Tensor) or mask.dtype!=torch.bool or tuple(mask.shape)!=tuple(context.shape[:2]): raise ValueError("Expected boolean attention_mask [B,T]")
+    started=time.perf_counter()
     video,audio=_make_noise(video_template,audio_template,seed)
     sigmas=_sigma_schedule(steps); handle=native_model.handle
     b=context.shape[0]
@@ -607,8 +612,7 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                 del bw
                 progress.update_absolute(si*48+bi+1)
                 if (bi+1)%4==0 or bi==47:
-                    torch.cuda.synchronize(); gc.collect()
-                    if (bi+1)%4==0 or bi==47: torch.cuda.empty_cache()
+                    torch.cuda.synchronize(); torch.cuda.empty_cache()
             final=GGUFBlockWeights(handle,47)
             vtok=_final_stream(final,vo,"adaln_single","scale_shift_table","proj_out.weight",VIDEO_DIM,sigma)
             atok=_final_stream(final,ao,"audio_adaln_single","audio_scale_shift_table","audio_proj_out.weight",AUDIO_DIM,sigma)
@@ -635,4 +639,6 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
     finally:
         del setup
         gc.collect(); torch.cuda.empty_cache()
+    elapsed=time.perf_counter()-started
+    log.info("[LTX-2 NATIVE BETA-PORT-01] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | elapsed=%.1fs | explicit streamed AV", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), elapsed)
     return ({**video,"samples":vs},{**audio,"samples":as_})
