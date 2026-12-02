@@ -404,12 +404,12 @@ class LTX2NativeGGUFMetaShapeAudit:
                 len(mismatched),
             )
             del model
-            return ("\\n".join(lines),)
+            return ("\n".join(lines),)
         except Exception as exc:
             log.exception("[LTX-2 NATIVE INIT-04A] meta state-dict audit failed")
             return ((
-                "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT\\n"
-                f"Audit execution: FAIL\\n{type(exc).__name__}: {exc}\\n"
+                "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT\n"
+                f"Audit execution: FAIL\n{type(exc).__name__}: {exc}\n"
                 "No CPU or CUDA fallback was attempted."
             ),)
 
