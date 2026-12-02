@@ -12,12 +12,18 @@ and speed must be measured on the user's machine.
 
 New node: **LTX-2 Native GGUF KSampler**.
 
-This node owns the Euler denoising loop and progress bar. It uses ComfyUI's
-native CFG guider, conditioning preparation, model sampling transforms, and
-scheduler sigma calculation, but it does **not** require ComfyUI's KSampler
+This node owns the Euler denoising loop and uses ComfyUI's conditioning
+preparation and model wrapper, but it does **not** require ComfyUI's KSampler
 node or the ModelPatcher Adapter node in the workflow. The adapter is created
-internally around the already-bound native LTXAV model. Initial sampler support
-is Euler with simple, normal, Karras, or exponential sigma schedules.
+internally around the already-bound native LTXAV model.
+
+For the **LTX-2 distilled checkpoint**, select scheduler **distilled**. This
+uses Lightricks' fixed eight-step stage-1 sigma schedule, plain Euler, and
+positive-only inference (CFG is forced to 1.0; the negative input is ignored).
+The visible steps widget is ignored for this schedule. The progress bar counts
+the actual 8 × 48 = 384 transformer-block executions. The generic simple,
+normal, Karras, and exponential schedules remain available for non-distilled
+experiments, but are not the correct default for this distilled checkpoint.
 
 ### Test workflow
 
@@ -25,8 +31,9 @@ is Euler with simple, normal, Karras, or exponential sigma schedules.
 2. **LTX-2 Native GGUF Runtime Binder**: connect `gguf_handle` and the actual
    processed 7680-wide `CONDITIONING`; use its `native_model` output.
 3. **LTX-2 Native GGUF KSampler**: connect `native_model`, positive and
-   negative `CONDITIONING`, and the LTXAV `LATENT`. Start with 1 step and a
-   tiny latent for the first integration test.
+   negative `CONDITIONING`, and the LTXAV `LATENT`. Select scheduler
+   **distilled**. It runs the fixed 8-step schedule and ignores the negative
+   conditioning; the negative socket remains only for workflow compatibility.
 4. Do not connect **LTX-2 Native GGUF ModelPatcher Adapter** or ComfyUI's
    standard **KSampler** for this test. The custom node returns a `LATENT`.
 
