@@ -47,7 +47,20 @@ class GGUFBlockWeights:
         self.quant_counts = {}
         self.linear_count = 0
         self.ffn_shapes = {}
-        self._validate_block()
+        # The GGUF schema is immutable for this handle. Validate each block once,
+        # not on every denoising step.
+        cache = getattr(reader, "_ltx2_beta_schema_cache", None)
+        if cache is None:
+            cache = {}
+            reader._ltx2_beta_schema_cache = cache
+        cached = cache.get(self.block_index)
+        if cached is None:
+            self._validate_block()
+            cache[self.block_index] = (
+                self.block_tensor_count, self.video_ff_hidden, self.audio_ff_hidden
+            )
+        else:
+            self.block_tensor_count, self.video_ff_hidden, self.audio_ff_hidden = cached
 
     def _name(self, suffix):
         return self.prefix + suffix
