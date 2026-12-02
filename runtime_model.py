@@ -970,7 +970,8 @@ class LTX2NativeRealLatentForwardProbe:
         video = video.to(device=device, dtype=torch.float32)
         audio = audio.to(device=device, dtype=torch.float32)
         context = context.to(device=device, dtype=torch.float32)
-        # Preserve bool so LTXAVModel._prepare_attention_mask creates the proper\n        # additive attention mask with shape [B, 1, 1, T].\n        attention_mask = attention_mask.to(device=device)
+        # Preserve bool so LTXAVModel._prepare_attention_mask creates the proper
+        # additive attention mask with shape [B, 1, 1, T].\n        attention_mask = attention_mask.to(device=device)
         video_timestep = torch.full((video.shape[0], 1), float(timestep), device=device, dtype=torch.float32)
         audio_timestep = torch.full((audio.shape[0], 1), float(timestep), device=device, dtype=torch.float32)
 
@@ -1154,7 +1155,8 @@ class LTX2NativeBlockSwapEulerStep:
         video = video_source.to(device=device, dtype=torch.float32)
         audio = audio_source.to(device=device, dtype=torch.float32)
         context = context.to(device=device, dtype=torch.float32)
-        # Preserve bool so LTXAVModel._prepare_attention_mask creates the proper\n        # additive attention mask with shape [B, 1, 1, T].\n        attention_mask = attention_mask.to(device=device)
+        # Preserve bool so LTXAVModel._prepare_attention_mask creates the proper
+        # additive attention mask with shape [B, 1, 1, T].\n        attention_mask = attention_mask.to(device=device)
         video_timestep = torch.full((video.shape[0], 1), sigma, device=device, dtype=torch.float32)
         audio_timestep = torch.full((audio.shape[0], 1), sigma, device=device, dtype=torch.float32)
 
