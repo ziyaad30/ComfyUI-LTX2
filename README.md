@@ -1,8 +1,8 @@
 # ComfyUI-LTX2-Native
 
-## Current milestone: INIT-06B — native LTXAV assembly audit
+## Current milestone: INIT-06C — mmap-backed native runtime binding
 
-The packed Q3_K/Q5_K Linear probe passed on the target GTX 1650. The next gate is **LTX-2 Native GGUF Model Assembly Audit**, which instantiates ComfyUI's actual `LTXAVModel` on the meta device and checks every native Linear module against the GGUF tensor directory. It verifies matrix orientation, supported quantization/dense types, required Linear biases, and full GGUF-to-native state coverage. This remains metadata-only: no tensor payloads are read, no parameter storage is allocated, and no inference is run. It is a compatibility gate before wiring mmap-backed operators into a ComfyUI `MODEL`.
+The packed Q3_K/Q5_K Linear probe passed on the target GTX 1650. INIT-06B passed: all 3,510 GGUF tensors map to the installed native LTXAV state, with both unused embedding connectors bypassed for the processed 7,680-feature conditioning. INIT-06C now binds those tensors as mmap-backed CPU parameters and probes the custom packed/dense Linear forward path. It is not yet a ComfyUI `MODEL` or sampler.
 
 A clean, independent ComfyUI custom-node package for the native LTX-2 19B
 GGUF loader and sampler work.
