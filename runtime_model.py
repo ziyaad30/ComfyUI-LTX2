@@ -1081,6 +1081,185 @@ class LTX2NativeBlockSwapForwardProbe(LTX2NativeRealLatentForwardProbe):
 
 
 
+class LTX2NativeBlockSwapEulerStep:
+    """Execute one real native LTXAV flow-matching Euler step with block swapping."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "native_model": ("LTX2_NATIVE_MODEL",),
+            "positive": ("CONDITIONING",),
+            "video_latent": ("LATENT",),
+            "audio_latent": ("LATENT",),
+            "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.1}),
+            "sigma": ("FLOAT", {"default": 1.0, "min": 0.000001, "max": 100.0, "step": 0.001}),
+            "sigma_next": ("FLOAT", {"default": 0.9, "min": 0.0, "max": 100.0, "step": 0.001}),
+        }}
+
+    RETURN_TYPES = ("LATENT", "LATENT", "STRING")
+    RETURN_NAMES = ("video_latent", "audio_latent", "report")
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Sampling"
+    TITLE = "LTX-2 Native Block-Swap Euler Step"
+    DESCRIPTION = (
+        "Runs one full 48-block native LTXAV velocity prediction with one block "
+        "staged at a time, then applies the LTX-2 rectified-flow Euler update."
+    )
+
+    def run(self, native_model, positive, video_latent, audio_latent,
+            frame_rate, sigma, sigma_next):
+        import time
+        import torch
+
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        if not torch.cuda.is_available():
+            raise RuntimeError("Native Euler step requires CUDA; CPU fallback is disabled")
+        if len(native_model.model.transformer_blocks) != 48:
+            raise RuntimeError("Expected exactly 48 native LTXAV transformer blocks")
+        if not isinstance(positive, (list, tuple)) or len(positive) != 1:
+            raise ValueError("Expected one processed positive CONDITIONING entry")
+        if not isinstance(video_latent, dict) or "samples" not in video_latent:
+            raise TypeError("video_latent must be a LATENT dictionary")
+        if not isinstance(audio_latent, dict) or "samples" not in audio_latent:
+            raise TypeError("audio_latent must be a LATENT dictionary")
+
+        sigma = float(sigma)
+        sigma_next = float(sigma_next)
+        if sigma <= 0.0 or sigma_next < 0.0 or sigma_next >= sigma:
+            raise ValueError("Require sigma > sigma_next >= 0 for a descending Euler step")
+
+        context = positive[0][0]
+        metadata = positive[0][1] if len(positive[0]) > 1 else {}
+        attention_mask = metadata.get("attention_mask")
+        video_source = video_latent["samples"]
+        audio_source = audio_latent["samples"]
+        if not isinstance(context, torch.Tensor) or context.ndim != 3 or context.shape[-1] != 7680:
+            raise ValueError("Expected processed AV context [B,T,7680]")
+        if not isinstance(attention_mask, torch.Tensor) or attention_mask.dtype != torch.bool:
+            raise ValueError("Processed CONDITIONING must include a boolean attention_mask")
+        if tuple(attention_mask.shape) != tuple(context.shape[:2]):
+            raise ValueError("attention_mask shape must match processed AV context")
+        if not isinstance(video_source, torch.Tensor) or video_source.ndim != 5 or video_source.shape[1] != 128:
+            raise ValueError("Expected video latent [B,128,T,H,W]")
+        if not isinstance(audio_source, torch.Tensor) or audio_source.ndim != 4 or audio_source.shape[1] != 8 or audio_source.shape[-1] != 16:
+            raise ValueError("Expected audio latent [B,8,T,16]")
+        if video_source.shape[0] != audio_source.shape[0] or video_source.shape[0] != context.shape[0]:
+            raise ValueError("Video, audio and conditioning batch sizes must match")
+
+        device = torch.device("cuda")
+        free_before, total_vram = torch.cuda.mem_get_info(device)
+        if free_before < 384 * 1024 * 1024:
+            raise RuntimeError("Insufficient CUDA headroom for native Euler step")
+        video = video_source.to(device=device, dtype=torch.float32)
+        audio = audio_source.to(device=device, dtype=torch.float32)
+        context = context.to(device=device, dtype=torch.float32)
+        attention_mask = attention_mask.to(device=device, dtype=torch.float32)
+        video_timestep = torch.full((video.shape[0], 1), sigma, device=device, dtype=torch.float32)
+        audio_timestep = torch.full((audio.shape[0], 1), sigma, device=device, dtype=torch.float32)
+
+        controller = LTX2NativeBlockSwapController(
+            native_model.model, device
+        ).attach()
+        progress_hooks = []
+        completed = [0]
+        output = None
+        started = time.perf_counter()
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        try:
+            import comfy.utils
+            progress = comfy.utils.ProgressBar(48)
+
+            def block_progress(module, inputs, result):
+                completed[0] += 1
+                progress.update_absolute(completed[0], 48)
+
+            for block in native_model.model.transformer_blocks:
+                progress_hooks.append(block.register_forward_hook(block_progress))
+
+            with torch.inference_mode():
+                output = native_model.model(
+                    [video, audio],
+                    (video_timestep, audio_timestep),
+                    context,
+                    attention_mask=attention_mask,
+                    frame_rate=float(frame_rate),
+                    transformer_options={},
+                )
+            torch.cuda.synchronize(device)
+            if not isinstance(output, (list, tuple)) or len(output) != 2:
+                raise RuntimeError("Native LTXAV forward did not return video/audio velocities")
+            video_velocity, audio_velocity = output
+            if tuple(video_velocity.shape) != tuple(video.shape):
+                raise RuntimeError("Video velocity shape does not match input latent")
+            if tuple(audio_velocity.shape) != tuple(audio.shape):
+                raise RuntimeError("Audio velocity shape does not match input latent")
+            finite_velocity = bool(
+                torch.isfinite(video_velocity).all().item()
+                and torch.isfinite(audio_velocity).all().item()
+            )
+            if not finite_velocity:
+                raise RuntimeError("Native LTXAV returned non-finite velocity values")
+
+            # LTX-2 is rectified-flow: model output is velocity, so integrate
+            # directly with x_next = x + v * (sigma_next - sigma).
+            dt = sigma_next - sigma
+            video_next = (video + video_velocity.to(torch.float32) * dt).to(video_source.dtype)
+            audio_next = (audio + audio_velocity.to(torch.float32) * dt).to(audio_source.dtype)
+            finite_step = bool(
+                torch.isfinite(video_next).all().item()
+                and torch.isfinite(audio_next).all().item()
+            )
+            if not finite_step:
+                raise RuntimeError("Euler update produced non-finite latent values")
+            elapsed = time.perf_counter() - started
+            peak = torch.cuda.max_memory_allocated(device)
+            report = "\\n".join([
+                "LTX-2 NATIVE | BLOCK-SWAP EULER STEP",
+                f"Input video latent: {tuple(video.shape)}",
+                f"Input audio latent: {tuple(audio.shape)}",
+                f"Processed AV context: {tuple(context.shape)}",
+                f"Transformer blocks executed: {completed[0]}/48",
+                f"Sigma: {sigma:.6f} -> {sigma_next:.6f}",
+                f"Euler delta: {dt:.6f}",
+                f"Video output latent: {tuple(video_next.shape)}",
+                f"Audio output latent: {tuple(audio_next.shape)}",
+                f"Velocity finite: {'YES' if finite_velocity else 'NO'}",
+                f"Updated latents finite: {'YES' if finite_step else 'NO'}",
+                f"Forward + Euler time: {elapsed:.2f} s",
+                f"CUDA peak allocated: {peak / (1024 ** 2):.1f} MiB",
+                f"CUDA free before: {free_before / (1024 ** 2):.1f} MiB",
+                f"CUDA total: {total_vram / (1024 ** 2):.1f} MiB",
+                "Update: x_next = x + velocity * (sigma_next - sigma)",
+                "Sampler: deterministic rectified-flow Euler",
+                "Block swapping: one complete CUDA block at a time",
+                f"Blocks staged/offloaded: {controller.completed}/48",
+                f"Peak single-block staged weights: {controller.peak_staged_bytes / (1024 ** 2):.1f} MiB",
+                "Pinned-memory staging: NO",
+                "Whole-model CUDA copy: NO",
+                "CPU inference fallback: NO",
+                "Result: PASS",
+                "Test: NATIVE-BLOCK-SWAP-EULER-01",
+            ])
+        finally:
+            for hook in progress_hooks:
+                hook.remove()
+            if output is not None:
+                del output
+            controller.detach()
+            del video, audio, context, attention_mask, video_timestep, audio_timestep
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
+
+        video_result = dict(video_latent)
+        audio_result = dict(audio_latent)
+        video_result["samples"] = video_next.to(device=video_source.device)
+        audio_result["samples"] = audio_next.to(device=audio_source.device)
+        return (video_result, audio_result, report)
+
+
+
 def create_comfy_model_patcher(native_model):
     """Wrap the bound native LTXAVModel in ComfyUI's real MODEL/ModelPatcher API.
 
