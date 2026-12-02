@@ -963,14 +963,14 @@ class LTX2NativeSingleBlockForwardProbe:
         free_before, total_vram = torch.cuda.mem_get_info(device)
         reserve = 768 * 1024 * 1024
         if free_before < reserve:
-            return (("\\n".join([
+            return ("\\n".join([
                 "LTX-2 NATIVE | SINGLE-BLOCK FORWARD TEST",
                 f"Block: {index}/{len(blocks)-1}",
                 f"CUDA free before test: {free_before / (1024 ** 2):.1f} MiB",
                 f"Safety reserve: {reserve / (1024 ** 2):.1f} MiB",
                 "Result: SKIPPED (insufficient CUDA headroom)",
                 "CPU inference fallback: NO",
-            ]),),)
+            ]),)
 
         def process_memory():
             if os.name == "nt":
@@ -1035,6 +1035,7 @@ class LTX2NativeSingleBlockForwardProbe:
         torch.cuda.reset_peak_memory_stats(device)
         cuda_before = torch.cuda.memory_allocated(device)
         started = time.perf_counter()
+        output = None
         try:
             with torch.inference_mode():
                 output = block(
