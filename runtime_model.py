@@ -1067,7 +1067,7 @@ class LTX2NativeBlockSwapForwardProbe(LTX2NativeRealLatentForwardProbe):
         finally:
             controller.detach()
         report = result["result"][0]
-        report = report + "\\n" + "\\n".join(controller.report())
+        report = report + "\n" + "\n".join(controller.report())
         result["ui"]["text"] = [report]
         result["result"] = (report,)
         return result
