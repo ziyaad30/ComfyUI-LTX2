@@ -17,6 +17,7 @@ class LTX2NativeKSampler:
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.1}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
                 "causal_temporal_positioning": ("BOOLEAN", {"default": False}),
+                "working_set_trim_interval": ("INT", {"default": 15, "min": 0, "max": 48, "step": 1}),
             }
         }
 
@@ -31,7 +32,7 @@ class LTX2NativeKSampler:
     )
 
     def sample(self, native_model, positive, video_latent, audio_latent,
-               steps, frame_rate, seed, causal_temporal_positioning=False):
+               steps, frame_rate, seed, causal_temporal_positioning=False, working_set_trim_interval=15):
         from .beta_sampler import sample_beta
         return sample_beta(
             native_model=native_model,
@@ -42,4 +43,5 @@ class LTX2NativeKSampler:
             frame_rate=frame_rate,
             seed=seed,
             causal_temporal_positioning=causal_temporal_positioning,
+            working_set_trim_interval=working_set_trim_interval,
         )
