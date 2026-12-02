@@ -313,12 +313,114 @@ class LTX2NativeGGUFBlockShapeAudit:
         return ("\n".join(lines),)
 
 
+class LTX2NativeGGUFMetaShapeAudit:
+    """Compare the complete GGUF directory with a meta-only native LTXAV skeleton."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"gguf_handle": ("LTX2_GGUF",)}}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "audit"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Meta Shape Audit"
+
+    def audit(self, gguf_handle):
+        if not isinstance(gguf_handle, LTX2GGUFHandle):
+            raise TypeError("Input is not an LTX2_GGUF handle")
+
+        try:
+            import torch
+            import comfy.ops
+            from comfy.ldm.lightricks.av_model import LTXAVModel
+
+            # Build the real ComfyUI LTXAV module tree on the meta device.
+            # No parameter storage is allocated in system RAM or VRAM.
+            model = LTXAVModel(
+                dtype=torch.float32,
+                device=torch.device("meta"),
+                operations=comfy.ops.disable_weight_init,
+            )
+            expected = model.state_dict()
+            non_meta = [
+                name for name, tensor in expected.items()
+                if isinstance(tensor, torch.Tensor) and not tensor.is_meta
+            ]
+            if non_meta:
+                raise RuntimeError(
+                    "Meta-only construction produced non-meta state tensors: "
+                    + ", ".join(non_meta[:10])
+                )
+
+            expected_names = set(expected)
+            actual_names = set(gguf_handle.tensor_map)
+            missing = sorted(expected_names - actual_names)
+            unexpected = sorted(actual_names - expected_names)
+            mismatched = []
+            for name in sorted(expected_names & actual_names):
+                model_shape = tuple(int(x) for x in expected[name].shape)
+                gguf_shape = gguf_handle.tensor_info(name).shape
+                if model_shape != gguf_shape:
+                    mismatched.append((name, model_shape, gguf_shape))
+
+            passed = not missing and not unexpected and not mismatched
+            lines = [
+                "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT",
+                f"GGUF tensors: {gguf_handle.tensor_count}",
+                f"Native LTXAV state entries: {len(expected)}",
+                f"Names matched: {len(expected_names & actual_names)}",
+                f"Missing GGUF entries: {len(missing)}",
+                f"Unexpected GGUF entries: {len(unexpected)}",
+                f"Shape mismatches: {len(mismatched)}",
+            ]
+            if missing:
+                lines.append("Missing entries (first 30):")
+                lines.extend(f"  {name}" for name in missing[:30])
+            if unexpected:
+                lines.append("Unexpected entries (first 30):")
+                lines.extend(f"  {name}" for name in unexpected[:30])
+            if mismatched:
+                lines.append("Shape mismatches (first 30):")
+                lines.extend(
+                    f"  {name} | model={model_shape} | gguf={gguf_shape}"
+                    for name, model_shape, gguf_shape in mismatched[:30]
+                )
+            lines.extend([
+                f"Complete native state-dict compatibility: {'PASS' if passed else 'FAIL'}",
+                "Model device: META",
+                "Parameter storage allocated: NO",
+                "GGUF tensor payloads read: NO",
+                "Weights converted or copied: NO",
+                "CUDA allocation: NO",
+            ])
+            log.info(
+                "[LTX-2 NATIVE INIT-04A] meta state-dict audit %s | model=%d | matched=%d | missing=%d | extra=%d | shape=%d",
+                "PASS" if passed else "FAIL",
+                len(expected),
+                len(expected_names & actual_names),
+                len(missing),
+                len(unexpected),
+                len(mismatched),
+            )
+            del model
+            return ("\\n".join(lines),)
+        except Exception as exc:
+            log.exception("[LTX-2 NATIVE INIT-04A] meta state-dict audit failed")
+            return ((
+                "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT\\n"
+                f"Audit execution: FAIL\\n{type(exc).__name__}: {exc}\\n"
+                "No CPU or CUDA fallback was attempted."
+            ),)
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
     "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
     "LTX2NativeGGUFMappingAudit": LTX2NativeGGUFMappingAudit,
     "LTX2NativeGGUFBlockShapeAudit": LTX2NativeGGUFBlockShapeAudit,
+    "LTX2NativeGGUFMetaShapeAudit": LTX2NativeGGUFMetaShapeAudit,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -327,4 +429,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
     "LTX2NativeGGUFMappingAudit": "LTX-2 Native GGUF Mapping Audit",
     "LTX2NativeGGUFBlockShapeAudit": "LTX-2 Native GGUF Block Shape Audit",
+    "LTX2NativeGGUFMetaShapeAudit": "LTX-2 Native GGUF Meta Shape Audit",
 }
