@@ -336,10 +336,24 @@ class LTX2NativeGGUFMetaShapeAudit:
             from collections import Counter
             from comfy.ldm.lightricks.av_model import LTXAVModel
 
+            # ComfyUI's disable_weight_init.Linear can intentionally leave
+            # weight/bias as None when AIMDO lazy loading is enabled. That is
+            # correct for runtime loading but makes state_dict() incomplete.
+            # Use a meta-only Linear which registers real Parameter objects on
+            # the meta device without initializing or allocating their storage.
+            class MetaAuditLinear(torch.nn.Linear):
+                def reset_parameters(self):
+                    pass
+
+            class MetaAuditOps:
+                Linear = MetaAuditLinear
+                RMSNorm = comfy.ops.disable_weight_init.RMSNorm
+                LayerNorm = comfy.ops.disable_weight_init.LayerNorm
+
             model = LTXAVModel(
                 dtype=torch.float32,
                 device=torch.device("meta"),
-                operations=comfy.ops.disable_weight_init,
+                operations=MetaAuditOps,
             )
             expected = model.state_dict()
             non_meta = [
