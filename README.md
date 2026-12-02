@@ -279,3 +279,43 @@ This stage validates parameter binding and individual bound Linear execution.
 It does not yet return a ComfyUI `MODEL`, execute a complete transformer
 block, or run the KSampler/scheduler. The next gate is a native AV transformer
 block forward with ComfyUI's model-loading/offload lifecycle.
+
+
+## INIT-10 — ComfyUI MODEL / ModelPatcher integration
+
+**New node: LTX-2 Native GGUF ModelPatcher Adapter**
+
+This node wraps the already-bound native `LTXAVModel` in ComfyUI's real
+`comfy.model_base.LTXAV` and `comfy.model_patcher.ModelPatcher` interfaces.
+It returns a standard `MODEL` socket, so subsequent sampling uses ComfyUI's
+own model-management, CFG, sampler and scheduler infrastructure rather than a
+custom denoising loop.
+
+The adapter deliberately disables duplicate diffusion-model construction and
+reuses the existing mmap-bound 48-block model. It uses ComfyUI's native LTXAV
+model configuration and its default FLUX-style model-sampling setup. The
+ModelPatcher receives the GGUF file size for memory accounting; individual
+Linear weights continue to be staged by the custom manual-cast operations.
+
+### INIT-10 wiring
+
+1. Keep the existing **LTX-2 Native GGUF Runtime Binder** connected to the
+   GGUF loader and the already-processed **LTX-2 Beta: Build CONDITIONING**.
+2. Connect Runtime Binder output `native_model` to
+   **LTX-2 Native GGUF ModelPatcher Adapter** input `native_model`.
+3. Connect the adapter's standard `model` output to ComfyUI's standard
+   **KSampler** `model` input.
+4. Use ComfyUI's native LTXAV AV-latent concat node to prepare the combined
+   video/audio latent and pass its latent output to **KSampler**. Connect the
+   positive and negative standard `CONDITIONING` sockets as usual.
+5. After KSampler, use ComfyUI's native LTXAV AV-latent split node before the
+   existing video/audio VAE decode workflow.
+
+ComfyUI's KSampler owns the sampling progress display; the adapter itself is a
+short setup node and does not run inference.
+
+**Important validation boundary:** INIT-10 is an integration milestone, not a
+generation PASS. The first user test should be a minimal one-step KSampler
+run with tiny valid AV latents. Verify the adapter loads without trying to
+materialize the full GGUF, then check the first denoising step, output latent
+shapes, CUDA peak and system RAM. Do not begin with a full-length video.
