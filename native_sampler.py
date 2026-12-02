@@ -103,7 +103,8 @@ class LTX2NativeKSampler:
                 comfy.sample.prepare_noise(part, int(seed) + index, latent.get("batch_index"))
                 for index, part in enumerate(latent_image.unbind())
             ]
-            noise = torch.nested.nested_tensor(noise_parts, layout=torch.jagged)
+            import comfy.nested_tensor
+            noise = comfy.nested_tensor.NestedTensor(noise_parts)
         else:
             noise = comfy.sample.prepare_noise(
                 latent_image, int(seed), latent.get("batch_index")
@@ -114,7 +115,7 @@ class LTX2NativeKSampler:
         guider.set_conds(positive, negative)
         guider.set_cfg(float(cfg))
 
-        model_sampling = patcher.model.get_model_object("model_sampling")
+        model_sampling = patcher.get_model_object("model_sampling")
         sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, int(steps))
         sigmas = sigmas.to(device=patcher.load_device, dtype=torch.float32)
 
