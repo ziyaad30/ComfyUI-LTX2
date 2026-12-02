@@ -698,7 +698,6 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                     block_group_times.append(time.perf_counter() - block_group_started)
                     block_group_started = time.perf_counter()
                     torch.cuda.empty_cache()
-            post_blocks_started = time.perf_counter()
             final=GGUFBlockWeights(handle,47)
             vtok=_final_stream(final,vo,"adaln_single","scale_shift_table","proj_out.weight",VIDEO_DIM,sigma)
             atok=_final_stream(final,ao,"audio_adaln_single","audio_scale_shift_table","audio_proj_out.weight",AUDIO_DIM,sigma)
