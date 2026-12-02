@@ -310,7 +310,7 @@ class LTX2NativeGGUFBlockShapeAudit:
             len(mismatched),
             len(partial),
         )
-        return ("\\n".join(lines),)
+        return ("\n".join(lines),)
 
 
 NODE_CLASS_MAPPINGS = {
