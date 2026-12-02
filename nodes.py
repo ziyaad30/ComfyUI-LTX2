@@ -247,7 +247,7 @@ class LTX2NativeGGUFBlockShapeAudit:
             raise TypeError("Input is not an LTX2_GGUF handle")
 
         import re
-        pattern = re.compile(r"^transformer_blocks\\.(\\d+)\\.(.+)$")
+        pattern = re.compile(r"^transformer_blocks\.(\d+)\.(.+)$")
         groups = {}
         for info in gguf_handle.infos:
             match = pattern.match(info.name)
