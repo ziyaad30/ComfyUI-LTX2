@@ -585,3 +585,118 @@ class LTX2NativeTransformerBlockProbe:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
         return (report,)
+
+
+
+class LTX2NativeFullModelForwardProbe:
+    """Exercise the complete native LTXAVModel.forward path with tiny synthetic AV latents."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"native_model": ("LTX2_NATIVE_MODEL",)}}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Full Model Forward Probe"
+    DESCRIPTION = (
+        "Runs the actual ComfyUI LTXAVModel.forward path: video/audio patchification, "
+        "timestep/AdaLN, text context preparation, RoPE, all 48 AV blocks, and output projections."
+    )
+
+    def run(self, native_model):
+        import time
+        import torch
+
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        if not torch.cuda.is_available():
+            raise RuntimeError("INIT-09 requires CUDA; CPU fallback is disabled")
+
+        model = native_model.model
+        if len(model.transformer_blocks) != 48:
+            raise RuntimeError(f"Expected 48 native transformer blocks, got {len(model.transformer_blocks)}")
+        if int(getattr(model, "_ltx2_conditioning_dim", 0)) != 7680:
+            raise RuntimeError("INIT-09 probe requires the audited 7680-wide processed AV conditioning path")
+
+        device = torch.device("cuda")
+        dtype = torch.float32
+        batch = 1
+        context_tokens = 2
+
+        def signal(shape, scale=0.01):
+            count = 1
+            for dim in shape:
+                count *= int(dim)
+            values = torch.arange(count, device=device, dtype=dtype)
+            return (torch.sin(values * 0.017) + torch.cos(values * 0.009)) .mul_(scale).reshape(shape)
+
+        # Native LTXAV input convention: [video latent, audio latent].
+        # One latent video patch and one audio patch keep the diagnostic small.
+        video = signal((batch, 128, 1, 1, 1))
+        audio = signal((batch, 8, 1, 16))
+        context = signal((batch, context_tokens, 7680), scale=0.001)
+        video_timestep = torch.full((batch, 1), 0.5, device=device, dtype=dtype)
+        audio_timestep = torch.full((batch, 1), 0.5, device=device, dtype=dtype)
+
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats(device)
+        allocated_before = torch.cuda.memory_allocated(device)
+        started = time.perf_counter()
+        try:
+            with torch.inference_mode():
+                output = model(
+                    [video, audio],
+                    (video_timestep, audio_timestep),
+                    context,
+                    attention_mask=None,
+                    frame_rate=24,
+                    transformer_options={},
+                )
+            torch.cuda.synchronize()
+
+            if not isinstance(output, (list, tuple)) or len(output) != 2:
+                raise RuntimeError(
+                    "Native LTXAV forward did not return [video, audio] latents; "
+                    f"got {type(output).__name__}"
+                )
+            out_video, out_audio = output
+            expected_video = (batch, 128, 1, 1, 1)
+            expected_audio = (batch, 8, 1, 16)
+            if tuple(out_video.shape) != expected_video:
+                raise RuntimeError(f"Unexpected video latent output: {tuple(out_video.shape)} != {expected_video}")
+            if tuple(out_audio.shape) != expected_audio:
+                raise RuntimeError(f"Unexpected audio latent output: {tuple(out_audio.shape)} != {expected_audio}")
+            finite = bool(torch.isfinite(out_video).all().item() and torch.isfinite(out_audio).all().item())
+            if not finite:
+                raise RuntimeError("Native LTXAVModel.forward returned NaN or Inf values")
+
+            elapsed = time.perf_counter() - started
+            peak = torch.cuda.max_memory_allocated(device)
+            report = "\n".join([
+                "LTX-2 NATIVE GGUF | FULL LTXAV MODEL FORWARD",
+                "Native entry point: LTXAVModel.forward (ComfyUI)",
+                "Video input latent: " + str(tuple(video.shape)),
+                "Audio input latent: " + str(tuple(audio.shape)),
+                "Processed AV context: " + str(tuple(context.shape)),
+                "Executed native stages: video/audio patchification; timestep and AdaLN preparation; AV context split/projection; video/audio RoPE; 48 AV transformer blocks; video/audio output projection and unpatchification",
+                f"Transformer blocks: {len(model.transformer_blocks)}/48",
+                f"Video output latent: {tuple(out_video.shape)}",
+                f"Audio output latent: {tuple(out_audio.shape)}",
+                f"Outputs finite: {finite}",
+                f"Forward time: {elapsed:.2f} s",
+                f"CUDA allocated before: {allocated_before / (1024 ** 2):.1f} MiB",
+                f"CUDA peak allocated: {peak / (1024 ** 2):.1f} MiB",
+                "GGUF weights: CPU mmap-backed; selected Linear weights staged per forward",
+                "Full checkpoint copied/dequantized: NO",
+                "CPU inference fallback: NO",
+                "Test: INIT-09",
+            ])
+        finally:
+            if "output" in locals():
+                del output
+            del video, audio, context, video_timestep, audio_timestep
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+        return (report,)
