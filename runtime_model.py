@@ -700,3 +700,79 @@ class LTX2NativeFullModelForwardProbe:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
         return (report,)
+
+
+def create_comfy_model_patcher(native_model):
+    """Wrap the bound native LTXAVModel in ComfyUI's real MODEL/ModelPatcher API.
+
+    The native model is reused; this creates only the BaseModel sampling wrapper
+    and ModelPatcher metadata. No second diffusion model or checkpoint is built.
+    """
+    import torch
+    import comfy.model_base
+    import comfy.model_management
+    import comfy.model_patcher
+    import comfy.supported_models
+
+    if not isinstance(native_model, LTX2NativeRuntime):
+        raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+    if len(native_model.model.transformer_blocks) != 48:
+        raise RuntimeError("Expected the bound 48-block native LTXAV model")
+    if native_model.model._ltx2_conditioning_dim != 7680:
+        raise RuntimeError(
+            "This MODEL adapter currently requires the already-processed 7680-wide AV CONDITIONING"
+        )
+    if any(parameter.is_meta for parameter in native_model.model.parameters()):
+        raise RuntimeError("Native LTXAV model still contains meta parameters")
+
+    load_device = comfy.model_management.get_torch_device()
+    offload_device = comfy.model_management.unet_offload_device()
+
+    # Reuse ComfyUI's supported LTXAV model config and Flux-style model
+    # sampling (the same defaults used by ComfyUI's model_base.LTXAV).
+    # disable_unet_model_creation prevents a duplicate 19B module tree.
+    model_config = comfy.supported_models.LTXAV({
+        "image_model": "ltxav",
+        "disable_unet_model_creation": True,
+    })
+    model = comfy.model_base.LTXAV(model_config, device=load_device)
+    model.diffusion_model = native_model.model
+    model.device = load_device
+    model.current_patcher = None
+    model.model_loaded_weight_memory = 0
+    model.model_offload_buffer_memory = 0
+    model.model_lowvram = False
+    model.lowvram_patch_counter = 0
+
+    # Report the mmap file size to ComfyUI's memory manager. Actual matrix
+    # transfers remain controlled by the custom manual-cast Linear modules.
+    patcher = comfy.model_patcher.ModelPatcher(
+        model,
+        load_device,
+        offload_device,
+        size=int(native_model.handle.file_size),
+    )
+    model.current_patcher = patcher
+    return patcher
+
+
+class LTX2NativeModelPatcherAdapter:
+    """Expose the mmap-backed LTXAV runtime through ComfyUI's standard MODEL socket."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"native_model": ("LTX2_NATIVE_MODEL",)}}
+
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+    FUNCTION = "adapt"
+    CATEGORY = "LTX-2 Native/Loaders"
+    TITLE = "LTX-2 Native GGUF ModelPatcher Adapter"
+    DESCRIPTION = (
+        "Wraps the existing mmap-backed native LTXAV model in ComfyUI's "
+        "standard LTXAV BaseModel and ModelPatcher API. No duplicate model is built."
+    )
+
+    def adapt(self, native_model):
+        patcher = create_comfy_model_patcher(native_model)
+        return (patcher,)
