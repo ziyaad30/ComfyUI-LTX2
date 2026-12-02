@@ -135,8 +135,8 @@ class LTX2GGUFHandle:
 
         # Distinguish the joint audio/video transformer from image-only LTX.
         self._require("audio_adaln_single.linear.weight")
-        self._require("video_patch_proj.weight")
-        self._require("audio_patch_proj.weight")
+        self._require("patchify_proj.weight")
+        self._require("audio_patchify_proj.weight")
 
         self._require(
             "transformer_blocks.0.attn1.to_q.weight",
