@@ -98,17 +98,11 @@ class LTX2NativeKSampler:
             raise TypeError("LATENT input must contain a 'samples' tensor")
 
         latent_image = latent["samples"]
-        if getattr(latent_image, "is_nested", False):
-            noise_parts = [
-                comfy.sample.prepare_noise(part, int(seed) + index, latent.get("batch_index"))
-                for index, part in enumerate(latent_image.unbind())
-            ]
-            import comfy.nested_tensor
-            noise = comfy.nested_tensor.NestedTensor(noise_parts)
-        else:
-            noise = comfy.sample.prepare_noise(
-                latent_image, int(seed), latent.get("batch_index")
-            )
+        # ComfyUI's prepare_noise already handles its NestedTensor AV latent
+        # container and preserves the shared seeded generator across streams.
+        noise = comfy.sample.prepare_noise(
+            latent_image, int(seed), latent.get("batch_index")
+        )
 
         patcher = create_comfy_model_patcher(native_model)
         guider = comfy.samplers.CFGGuider(patcher)
@@ -129,6 +123,10 @@ class LTX2NativeKSampler:
             callback=None,
             disable_pbar=False,
             seed=int(seed),
+        )
+        output = output.to(
+            device=comfy.model_management.intermediate_device(),
+            dtype=comfy.model_management.intermediate_dtype(),
         )
         result = dict(latent)
         result["samples"] = output
