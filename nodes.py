@@ -104,12 +104,71 @@ class LTX2NativeGGUFInspector:
         return (gguf_handle.summary(),)
 
 
+class LTX2NativeGGUFTensorProbe:
+    """Touch one mmap-backed tensor and report storage metadata only."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "gguf_handle": ("LTX2_GGUF",),
+                "quantization": (["Q3_K", "Q5_K", "BF16", "F32"],),
+            }
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "probe"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Tensor Probe"
+
+    def probe(self, gguf_handle, quantization):
+        if not isinstance(gguf_handle, LTX2GGUFHandle):
+            raise TypeError("Input is not an LTX2_GGUF handle")
+
+        info = next(
+            (item for item in gguf_handle.infos if item.ggml_type == quantization),
+            None,
+        )
+        if info is None:
+            raise ValueError(f"No {quantization} tensors exist in this checkpoint")
+
+        storage = gguf_handle.tensor_data(info.name)
+        mapped_bytes = int(getattr(storage, "nbytes", -1))
+        if mapped_bytes != info.nbytes:
+            raise RuntimeError(
+                f"Mapped tensor size mismatch: directory={info.nbytes}, "
+                f"storage={mapped_bytes}"
+            )
+
+        report = "\n".join([
+            "LTX-2 NATIVE GGUF | MMAP TENSOR PROBE",
+            f"Tensor: {info.name}",
+            f"Quantization: {info.ggml_type}",
+            f"Shape: {info.shape}",
+            f"Mapped storage: {mapped_bytes:,} bytes",
+            f"Storage object: {type(storage).__name__}",
+            "Payload copied: NO",
+            "Torch tensor created: NO",
+            "CUDA allocation: NO",
+            "Probe: PASS",
+        ])
+        log.info(
+            "[LTX-2 NATIVE INIT-02B] mmap tensor probe PASS | type=%s | bytes=%d",
+            quantization,
+            mapped_bytes,
+        )
+        return (report,)
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
+    "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
+    "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
 }
