@@ -1,5 +1,9 @@
 # ComfyUI-LTX2-Native
 
+## Current milestone: INIT-06B — native LTXAV assembly audit
+
+The packed Q3_K/Q5_K Linear probe passed on the target GTX 1650. The next gate is **LTX-2 Native GGUF Model Assembly Audit**, which instantiates ComfyUI's actual `LTXAVModel` on the meta device and checks every native Linear module against the GGUF tensor directory. It verifies matrix orientation, supported quantization/dense types, required Linear biases, and full GGUF-to-native state coverage. This remains metadata-only: no tensor payloads are read, no parameter storage is allocated, and no inference is run. It is a compatibility gate before wiring mmap-backed operators into a ComfyUI `MODEL`.
+
 A clean, independent ComfyUI custom-node package for the native LTX-2 19B
 GGUF loader and sampler work.
 
@@ -236,3 +240,12 @@ New node: **LTX-2 Native GGUF Packed Linear Probe**.
 The probe compares four deterministic CUDA input vectors against an independent CPU reference decoded in bounded chunks with gguf.quants. Tolerance is rtol=1e-4, atol=1e-4. It reports the selected tensor, GGUF dimensions, logical native Linear dimensions, packed bytes, and maximum absolute difference.
 
 **Status:** implementation committed; target-GPU validation is pending. A PASS from this probe validates these individual mmap-backed Linear paths only. It does not yet mean all 3,510 weights are loaded, a complete AV block is running, or video generation works. The user must run the node in ComfyUI on the target GTX 1650 before this milestone can be marked PASS.
+
+
+## INIT-06B — native LTXAV model assembly audit
+
+New node: **LTX-2 Native GGUF Model Assembly Audit**.
+
+Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` to this node and run it. A passing report must show all native Linear weights mapped, no missing required Linear biases, no matched state shape incompatibilities, and every GGUF tensor represented in the native LTXAV state dictionary. The report also lists the 58 expected native-only connector entries, if present.
+
+The audit constructs the installed ComfyUI `LTXAVModel` with metadata-only Linear parameters on PyTorch's `meta` device. It does not read tensor payloads, copy weights, allocate RAM/VRAM parameter storage, or run inference. **INIT-06B is not yet a MODEL loader or sampler.** Its purpose is to establish the exact module-to-GGUF mapping required by the next runtime assembly stage.
