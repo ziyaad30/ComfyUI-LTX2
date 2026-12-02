@@ -206,7 +206,7 @@ Connect **LTX-2 Native: Build CONDITIONING** output `conditioning` directly to *
 ### Text workflow wiring
 
 - **LTX-2 Native: Gemma GGUF Loader** `gemma_encoder` → **LTX-2 Native: Gemma Prompt Features** `gemma_encoder`.
-- **LTX-2 Native: Gemma Prompt Features** `projected_features` and `attention_mask`, plus the loader's `gemma_encoder` → **LTX-2 Native: AV Text Connectors`.
+- **LTX-2 Native: Gemma Prompt Features** `projected_features` and `attention_mask`, plus the loader's `gemma_encoder` → **LTX-2 Native: AV Text Connectors**.
 - **LTX-2 Native: AV Text Connectors** `video_context`, `audio_context`, and `attention_mask` → **LTX-2 Native: Build CONDITIONING**.
 - **LTX-2 Native: Build CONDITIONING** `conditioning` → **LTX-2 Native GGUF Conditioning Path Audit** `conditioning`.
 
@@ -218,3 +218,21 @@ Connect **LTX-2 Native: Build CONDITIONING** output `conditioning` directly to *
 - Custom `llama_cpp` build exposing `llama_get_gemma3_layer_outputs`. The loader's `llama_wheel_path` can point to the isolated package directory when required. Do not replace the user's existing custom wheel.
 
 The connector path requires CUDA; CPU inference fallback is disabled. The conditioning audit inspects the actual tensor produced by **LTX-2 Native: Build CONDITIONING** and does not execute the diffusion model.
+
+
+## INIT-06A — mmap-backed packed GGUF Linear integration
+
+The repository now includes the validated Q3_K/Q5_K Triton packed matrix kernels and dense F32/BF16 Linear loader, adapted to consume the existing read-only LTX2GGUFHandle mmap arrays. A selected packed matrix is copied to CUDA as packed uint8; the full checkpoint is never copied and no full dequantized GPU matrix is created. Dense tensors are materialized one matrix at a time. BF16 dense weights are converted to FP16 for execution on Turing/sm75.
+
+New node: **LTX-2 Native GGUF Packed Linear Probe**.
+
+### Run INIT-06A
+
+1. Connect **LTX-2 Native GGUF Loader (Init)** output 'gguf_handle' to **LTX-2 Native GGUF Packed Linear Probe** input 'gguf_handle'.
+2. First select **Q3_K | first rectangular matrix (auto)**. This selects the first rectangular Q3_K transformer weight in the checkpoint and exercises GGUF [in,out] to native Linear [out,in] orientation without building a transposed dense matrix.
+3. Then run **Q3_K | transformer_blocks.10.attn1.to_q.weight**.
+4. Then run **Q5_K | transformer_blocks.0.attn1.to_q.weight**.
+
+The probe compares four deterministic CUDA input vectors against an independent CPU reference decoded in bounded chunks with gguf.quants. Tolerance is rtol=1e-4, atol=1e-4. It reports the selected tensor, GGUF dimensions, logical native Linear dimensions, packed bytes, and maximum absolute difference.
+
+**Status:** implementation committed; target-GPU validation is pending. A PASS from this probe validates these individual mmap-backed Linear paths only. It does not yet mean all 3,510 weights are loaded, a complete AV block is running, or video generation works. The user must run the node in ComfyUI on the target GTX 1650 before this milestone can be marked PASS.
