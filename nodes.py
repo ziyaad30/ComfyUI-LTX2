@@ -830,10 +830,10 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "LTX2GemmaGGUFLoader": "LTX-2 Native: Gemma GGUF Loader",
-    "LTX2GemmaPromptFeatures": "LTX-2 Native: Gemma Prompt Features",
-    "LTX2AVTextConnectors": "LTX-2 Native: AV Text Connectors",
-    "LTX2BuildConditioning": "LTX-2 Native: Build CONDITIONING",
+    "LTX2GemmaGGUFLoader": "LTX-2 Beta: Gemma GGUF Loader",
+    "LTX2GemmaPromptFeatures": "LTX-2 Beta: Gemma Prompt Features",
+    "LTX2AVTextConnectors": "LTX-2 Beta: AV Text Connectors",
+    "LTX2BuildConditioning": "LTX-2 Beta: Build CONDITIONING",
     "LTX2NativePackedLinearProbe": "LTX-2 Native GGUF Packed Linear Probe",
     "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
