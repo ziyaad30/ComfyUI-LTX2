@@ -30,17 +30,22 @@ experiments, but are not the correct default for this distilled checkpoint.
 1. **LTX-2 Native GGUF Loader (Init)** → `gguf_handle`.
 2. **LTX-2 Native GGUF Runtime Binder**: connect `gguf_handle` and the actual
    processed 7680-wide `CONDITIONING`; use its `native_model` output.
-3. **LTX-2 Native GGUF KSampler**: connect `native_model`, positive and
-   negative `CONDITIONING`, and the LTXAV `LATENT`. Select scheduler
-   **distilled**. It runs the fixed 8-step schedule and ignores the negative
-   conditioning; the negative socket remains only for workflow compatibility.
-4. Do not connect **LTX-2 Native GGUF ModelPatcher Adapter** or ComfyUI's
-   standard **KSampler** for this test. The custom node returns a `LATENT`.
+3. Prepare **separate video and audio LATENT dictionaries**, matching the BETA
+   sampler's two-input contract. The video latent must be rank 5 with 128
+   channels; the audio latent must be rank 4 with 8 channels.
+4. **LTX-2 Native GGUF KSampler**: connect `native_model`, positive
+   `CONDITIONING`, `video_latent`, and `audio_latent`. Set the desired
+   distilled step count and frame rate. The node returns separate
+   `video_latent` and `audio_latent` outputs for the existing video/audio
+   VAE decode workflow.
+5. Do not connect **LTX-2 Native GGUF ModelPatcher Adapter** or ComfyUI's
+   standard **KSampler** for this test.
 
-The memory trim interval is currently fixed at 15 completed transformer
-blocks. The custom sampler currently implements Euler only; additional sampler
-algorithms will be added after this direct native path is validated. This
-milestone is implementation-complete but **not yet user-tested**.
+The sampler now mirrors BETA's explicit stream separation at its interface:
+video noise is generated first, audio noise second, from one seeded CUDA
+generator. It no longer relies on packing both input templates into a
+`NestedTensor` before sampling. This is an implementation correction, not
+yet a user-verified quality or audio-generation PASS.
 
 ---
 
