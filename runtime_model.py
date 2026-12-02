@@ -89,8 +89,7 @@ def _mapped_tensor(handle, name, target_shape, torch, np):
         if info.shape not in (tuple(target_shape), tuple(reversed(target_shape))):
             raise ValueError(f"{name}: GGUF shape {info.shape} incompatible with native {target_shape}")
     elif info.shape != tuple(target_shape):
-        if count != int(__import__("math").prod(info.shape)):
-            raise ValueError(f"{name}: GGUF shape {info.shape} incompatible with native {target_shape}")
+        raise ValueError(f"{name}: GGUF shape {info.shape} incompatible with native {target_shape}")
     mapped = np.asarray(handle.tensor_data(name))
     if not mapped.flags.c_contiguous:
         raise RuntimeError(f"{name}: mmap tensor storage is not C-contiguous")
@@ -147,7 +146,6 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
     bound = []
     type_counts = {"Q3_K": 0, "Q5_K": 0, "F32": 0, "BF16": 0}
     quant_count = 0
-    zero_copy_count = 0
     expected_names = set(handle.tensor_map)
 
     # Tensor payload arrays remain backed by GGUFReader's read-only mmap.
@@ -175,7 +173,6 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
                 module._ltx2_quant_type = info.ggml_type
                 module._ltx2_tensor_name = name
                 quant_count += 1
-                zero_copy_count += 1
                 type_counts[info.ggml_type] += 1
             else:
                 if name in linear_by_weight:
@@ -321,8 +318,14 @@ class LTX2NativeBoundLinearProbe:
                 expected = reference_layer(x, bias=bias)
             else:
                 bias_name = name[:-6] + "bias" if module.bias is not None else None
-                reference_layer = LTX2DenseLinear.from_handle(native_model.handle, name, bias_name=bias_name)
-                expected = reference_layer(x)
+                reference_layer = LTX2DenseLinear.from_handle(
+                    native_model.handle, name, bias_name=bias_name, device="cpu"
+                )
+                reference_weight = reference_layer.weight.to(device="cuda", dtype=torch.float32)
+                reference_bias = None if reference_layer.bias is None else reference_layer.bias.to(
+                    device="cuda", dtype=torch.float32
+                )
+                expected = torch.nn.functional.linear(x, reference_weight, reference_bias)
             torch.cuda.synchronize()
             delta = (actual - expected).abs()
             max_abs = float(delta.max().item())
