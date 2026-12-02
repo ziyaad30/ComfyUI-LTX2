@@ -113,6 +113,11 @@ def encode_features(handle: LTX2GemmaHandle, prompt: str, output_chunk: int = 64
     tokens = llm.tokenize(prompt.encode("utf-8"), add_bos=True)
     if not tokens:
         raise RuntimeError("Gemma tokenizer returned no tokens")
+
+    # Each ComfyUI generation must start Gemma at token position zero. The
+    # custom llama.cpp eval() otherwise appends this prompt after the previous
+    # prompt in its persistent KV context, which can contaminate layer capture.
+    llm.reset()
     llm.eval(tokens)
 
     from llama_cpp import llama_cpp as binding
