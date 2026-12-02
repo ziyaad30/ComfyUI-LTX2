@@ -17,9 +17,8 @@ class LTX2BlockProgress:
 
     def _after_block(self, module, inputs, output):
         self.completed += 1
-        # Keep the display bounded if CFG/memory splitting causes more than
-        # one full model evaluation per denoising step. The step bar remains
-        # the authoritative sampling-step indicator.
+        # Distilled LTX-2 runs one positive-conditioned evaluation per step.
+        # Clamp defensively in case a non-distilled CFG configuration is used.
         self.progress.update_absolute(min(self.completed, self.total), self.total)
 
     def close(self):
@@ -94,9 +93,9 @@ class LTX2NativeKSampler:
                 "positive": ("CONDITIONING",),
                 "negative": ("CONDITIONING",),
                 "latent": ("LATENT",),
-                "steps": ("INT", {"default": 4, "min": 1, "max": 100}),
-                "cfg": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 20.0, "step": 0.1}),
-                "scheduler": (["simple", "normal", "karras", "exponential"],),
+                "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
+                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
+                "scheduler": (["distilled", "simple", "normal", "karras", "exponential"],),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
             }
         }
@@ -134,17 +133,44 @@ class LTX2NativeKSampler:
 
         patcher = create_comfy_model_patcher(native_model)
         guider = comfy.samplers.CFGGuider(patcher)
-        guider.set_conds(positive, negative)
-        guider.set_cfg(float(cfg))
-
         model_sampling = patcher.get_model_object("model_sampling")
-        sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, int(steps))
-        sigmas = sigmas.to(device=patcher.load_device, dtype=torch.float32)
 
+        if scheduler == "distilled":
+            # Canonical LTX-2 distilled stage-1 schedule from Lightricks.
+            # This is fixed at eight steps; do not regenerate it from the
+            # inherited LTXV/FLUX model-sampling shift.
+            sigmas = torch.tensor(
+                [1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0],
+                dtype=torch.float32,
+                device=patcher.load_device,
+            )
+            effective_steps = 8
+            effective_cfg = 1.0
+            # Keep the negative socket for compatibility with existing graphs,
+            # but distilled inference is positive-only (one model evaluation).
+            guider.set_conds(positive, [])
+            logger = __import__("logging").getLogger(__name__)
+            logger.info(
+                "LTX-2 distilled sampling: Euler, 8 steps, CFG=1.0, "
+                "positive-only; canonical fixed sigma schedule"
+            )
+        else:
+            sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, int(steps))
+            sigmas = sigmas.to(device=patcher.load_device, dtype=torch.float32)
+            effective_steps = int(sigmas.numel() - 1)
+            effective_cfg = float(cfg)
+            guider.set_conds(positive, negative)
+            logger = __import__("logging").getLogger(__name__)
+            logger.info(
+                "LTX-2 native sampling: Euler, %d steps, CFG=%.3f, scheduler=%s",
+                effective_steps, effective_cfg, scheduler
+            )
+
+        guider.set_cfg(effective_cfg)
         sampler = LTX2EulerLoop()
-        # Two simultaneous progress indicators: the familiar denoising-step
-        # bar, plus cumulative transformer-block work (48 blocks per step).
-        block_progress = LTX2BlockProgress(native_model.model, int(steps), 48)
+        # One progress bar: cumulative transformer-block executions across
+        # the actual schedule, not a separate denoising-step bar.
+        block_progress = LTX2BlockProgress(native_model.model, effective_steps, 48)
         try:
             output = guider.sample(
                 noise,
