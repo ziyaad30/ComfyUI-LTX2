@@ -658,6 +658,7 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
         working_set_trimmer.trim_count = 0
     try:
         for si,(sigma,sigma_next) in enumerate(zip(sigmas[:-1],sigmas[1:])):
+            step_started = time.perf_counter()
             model_vs = vs
             video_timestep_values = None
             if video_mask is not None:
@@ -680,7 +681,10 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
             modulation=_make_modulation(
                 setup,b,nv,na,sigma,video_timestep_values=video_timestep_values
             )
+            prep_elapsed = time.perf_counter() - step_started
             vo,ao=video_hidden,audio_hidden
+            block_group_times = []
+            block_group_started = time.perf_counter()
             for bi in range(48):
                 bw=GGUFBlockWeights(handle,bi)
                 vo,ao=bw.forward(vo,ao,vctx,actx,mask,vpe,ape,vcross,across,modulation=modulation)
@@ -690,7 +694,11 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                     # Native transformer hooks are bypassed by this streamed sampler.
                     working_set_trimmer(None, None, None)
                 if (bi+1)%4==0 or bi==47:
-                    torch.cuda.synchronize(); torch.cuda.empty_cache()
+                    torch.cuda.synchronize()
+                    block_group_times.append(time.perf_counter() - block_group_started)
+                    block_group_started = time.perf_counter()
+                    torch.cuda.empty_cache()
+            post_blocks_started = time.perf_counter()
             final=GGUFBlockWeights(handle,47)
             vtok=_final_stream(final,vo,"adaln_single","scale_shift_table","proj_out.weight",VIDEO_DIM,sigma)
             atok=_final_stream(final,ao,"audio_adaln_single","audio_scale_shift_table","audio_proj_out.weight",AUDIO_DIM,sigma)
@@ -724,6 +732,18 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                 audio_hidden=setup.global_linear("audio_patchify_proj.weight",at.to(device="cuda",dtype=torch.float32).contiguous(),128,AUDIO_DIM)
                 del at
             torch.cuda.empty_cache()
+            step_elapsed = time.perf_counter() - step_started
+            blocks_elapsed = sum(block_group_times)
+            group_mean = blocks_elapsed / max(1, len(block_group_times))
+            log.info(
+                "[LTX-2 NATIVE-SAMPLER-PROFILE-01] step=%d/%d | prep=%.2fs | "
+                "48 blocks=%.2fs (4-block groups mean=%.2fs max=%.2fs) | "
+                "post-blocks=%.2fs | step-total=%.2fs",
+                si + 1, int(steps), prep_elapsed, blocks_elapsed, group_mean,
+                max(block_group_times, default=0.0),
+                max(0.0, step_elapsed - (post_blocks_started - step_started)),
+                step_elapsed,
+            )
     finally:
         del setup
         gc.collect(); torch.cuda.empty_cache()
