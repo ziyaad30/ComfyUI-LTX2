@@ -112,7 +112,9 @@ class LTX2NativeBlockSwapSampler:
             tuple(audio_template.shape), generator=generator, device=device, dtype=torch.float32
         )
         context = context.to(device=device, dtype=torch.float32)
-        # Keep the mask boolean: LTXAVModel._prepare_attention_mask converts it to the\n        # correctly broadcast additive mask [B, 1, 1, T]. Casting to float here\n        # bypasses that conversion and silently breaks text attention.\n        attention_mask = attention_mask.to(device=device)
+        # Keep the mask boolean: LTXAVModel._prepare_attention_mask converts it to the
+        # correctly broadcast additive mask [B, 1, 1, T]. Casting to float here
+        # bypasses that conversion and silently breaks text attention.\n        attention_mask = attention_mask.to(device=device)
 
         trimmer = getattr(model, "_ltx2_working_set_trimmer", None)
         temporary_trim_hooks = []
@@ -212,8 +214,9 @@ class LTX2NativeBlockSwapSampler:
                 "Whole-model CUDA copy: NO",
                 "CPU inference fallback: NO",
                 "Image/noise-mask conditioning: NOT SUPPORTED (T2V sampler)",
-                "Result: PASS",
-                "Test: NATIVE-BLOCK-SWAP-SAMPLER-01",
+                "Attention mask: boolean -> native additive [B,1,1,T]",
+                "Numerical execution: PASS (visual/audio quality is not inferred)",
+                "Test: NATIVE-BLOCK-SWAP-SAMPLER-02",
             ])
         finally:
             for hook in progress_hooks:
