@@ -615,6 +615,15 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
     from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier,SymmetricPatchifier
     from comfy.utils import ProgressBar
     progress=ProgressBar(int(steps)*48)
+    # This sampler streams GGUF blocks directly and does not call the native
+    # LTXAV transformer modules. Their forward hooks therefore never run.
+    # Explicitly trim the Windows process working set as streamed mmap pages
+    # are consumed, otherwise the 8.6 GiB checkpoint can accumulate as resident
+    # mapped pages throughout the denoising loop.
+    working_set_trimmer = getattr(native_model.model, "_ltx2_working_set_trimmer", None)
+    if working_set_trimmer is not None:
+        working_set_trimmer.completed = 0
+        working_set_trimmer.trim_count = 0
     try:
         for si,(sigma,sigma_next) in enumerate(zip(sigmas[:-1],sigmas[1:])):
             modulation=_make_modulation(setup,b,nv,na,sigma)
@@ -624,6 +633,10 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                 vo,ao=bw.forward(vo,ao,vctx,actx,mask,vpe,ape,vcross,across,modulation=modulation)
                 del bw
                 progress.update_absolute(si*48+bi+1)
+                if working_set_trimmer is not None:
+                    # Trigger the same 15-block trim cadence used by the
+                    # native runtime hooks; these hooks are bypassed here.
+                    working_set_trimmer(None, None, None)
                 if (bi+1)%4==0 or bi==47:
                     torch.cuda.synchronize(); torch.cuda.empty_cache()
             final=GGUFBlockWeights(handle,47)
@@ -653,5 +666,6 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
         del setup
         gc.collect(); torch.cuda.empty_cache()
     elapsed=time.perf_counter()-started
-    log.info("[LTX-2 NATIVE BETA-PORT-01] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | elapsed=%.1fs | explicit streamed AV", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), elapsed)
+    trim_count = 0 if working_set_trimmer is None else working_set_trimmer.trim_count
+    log.info("[LTX-2 NATIVE BETA-PORT-02] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | elapsed=%.1fs | Windows mmap working-set trims=%d | explicit streamed AV", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), elapsed, trim_count)
     return ({**video,"samples":vs},{**audio,"samples":as_})
