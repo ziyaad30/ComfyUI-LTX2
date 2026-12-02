@@ -352,6 +352,127 @@ class LTX2NativeBoundLinearProbe:
 
 
 
+
+class LTX2NativeFullStackProbe:
+    """Execute all 48 native LTXAV blocks sequentially with tiny synthetic inputs."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"native_model": ("LTX2_NATIVE_MODEL",)}}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF 48-Block Stack Probe"
+    DESCRIPTION = (
+        "Runs all 48 real ComfyUI BasicAVTransformerBlocks sequentially using "
+        "mmap-bound GGUF weights. Tiny CUDA-only synthetic inputs; no CPU fallback."
+    )
+
+    def run(self, native_model):
+        import time
+        import torch
+
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        if not torch.cuda.is_available():
+            raise RuntimeError("INIT-08 requires CUDA; CPU fallback is disabled")
+
+        model = native_model.model
+        blocks = model.transformer_blocks
+        if len(blocks) != 48:
+            raise RuntimeError(f"Expected 48 native transformer blocks, got {len(blocks)}")
+        device = torch.device("cuda")
+        dtype = torch.float32
+        batch, tokens, context_tokens = 1, 2, 2
+
+        def signal(shape, scale=0.01):
+            count = 1
+            for dim in shape:
+                count *= int(dim)
+            values = torch.arange(count, device=device, dtype=dtype)
+            return (torch.sin(values * 0.017) * scale).reshape(shape)
+
+        vx = signal((batch, tokens, 4096))
+        ax = signal((batch, tokens, 2048))
+        v_context = signal((batch, context_tokens, 4096))
+        a_context = signal((batch, context_tokens, 2048))
+        v_timestep = torch.zeros((batch, tokens, 6 * 4096), device=device, dtype=dtype)
+        a_timestep = torch.zeros((batch, tokens, 6 * 2048), device=device, dtype=dtype)
+        v_cross_scale = torch.zeros((batch, tokens, 4 * 4096), device=device, dtype=dtype)
+        a_cross_scale = torch.zeros((batch, tokens, 4 * 2048), device=device, dtype=dtype)
+        v_cross_gate = torch.zeros((batch, tokens, 4096), device=device, dtype=dtype)
+        a_cross_gate = torch.zeros((batch, tokens, 2048), device=device, dtype=dtype)
+
+        args = {
+            "v_context": v_context,
+            "a_context": a_context,
+            "attention_mask": None,
+            "v_timestep": v_timestep,
+            "a_timestep": a_timestep,
+            "v_pe": None,
+            "a_pe": None,
+            "v_cross_pe": None,
+            "a_cross_pe": None,
+            "v_cross_scale_shift_timestep": v_cross_scale,
+            "a_cross_scale_shift_timestep": a_cross_scale,
+            "v_cross_gate_timestep": v_cross_gate,
+            "a_cross_gate_timestep": a_cross_gate,
+            "transformer_options": {},
+            "self_attention_mask": None,
+            "v_prompt_timestep": None,
+            "a_prompt_timestep": None,
+        }
+
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats(device)
+        before = torch.cuda.memory_allocated(device)
+        started = time.perf_counter()
+        try:
+            with torch.inference_mode():
+                for index, block in enumerate(blocks):
+                    vx, ax = block((vx, ax), **args)
+                    if (index + 1) % 8 == 0:
+                        torch.cuda.synchronize()
+                        if not bool(torch.isfinite(vx).all().item() and torch.isfinite(ax).all().item()):
+                            raise RuntimeError(f"Non-finite output after transformer block {index}")
+            torch.cuda.synchronize()
+            finite = bool(torch.isfinite(vx).all().item() and torch.isfinite(ax).all().item())
+            if tuple(vx.shape) != (batch, tokens, 4096):
+                raise RuntimeError(f"Unexpected final video shape: {tuple(vx.shape)}")
+            if tuple(ax.shape) != (batch, tokens, 2048):
+                raise RuntimeError(f"Unexpected final audio shape: {tuple(ax.shape)}")
+            if not finite:
+                raise RuntimeError("48-block stack returned NaN or Inf values")
+            peak = torch.cuda.max_memory_allocated(device)
+            elapsed = time.perf_counter() - started
+            report = "\\n".join([
+                "LTX-2 NATIVE GGUF | FULL 48-BLOCK STACK FORWARD",
+                "Native execution: all 48 ComfyUI BasicAVTransformerBlocks, sequential order",
+                "Executed paths per block: video/audio self-attention, text cross-attention, bidirectional AV cross-attention, video/audio FFN",
+                f"Blocks executed: {len(blocks)}/48",
+                f"Video final shape: {tuple(vx.shape)}",
+                f"Audio final shape: {tuple(ax.shape)}",
+                f"Context tokens: {context_tokens}",
+                "RoPE/positional embeddings: omitted; synthetic zero timestep modulation",
+                f"Outputs finite: {finite}",
+                f"Forward time: {elapsed:.2f} s",
+                f"CUDA allocated before: {before / (1024 ** 2):.1f} MiB",
+                f"CUDA peak allocated: {peak / (1024 ** 2):.1f} MiB",
+                "GGUF source weights: CPU mmap-backed; selected Linear weights staged per forward",
+                "Full checkpoint copied/dequantized: NO",
+                "CPU inference fallback: NO",
+                "Test: INIT-08",
+            ])
+        finally:
+            del vx, ax, v_context, a_context, v_timestep, a_timestep
+            del v_cross_scale, a_cross_scale, v_cross_gate, a_cross_gate, args
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+        return (report,)
+
+
 class LTX2NativeTransformerBlockProbe:
     """Run the real first ComfyUI BasicAVTransformerBlock with mmap-bound GGUF weights."""
 
