@@ -11,8 +11,7 @@ from .gemma_encoder import encode_features, load_gemma
 from .connectors import encode_av_contexts
 from .conditioning import build_av_conditioning
 from .quant_linear import LTX2PackedKQuantLinear
-from .native_model import LTX2NativeModelAssemblyAudit
-from .runtime_model import LTX2NativeRuntimeBinder, LTX2NativeBoundLinearProbe, LTX2NativeTransformerBlockProbe, LTX2NativeFullStackProbe, LTX2NativeFullModelForwardProbe, LTX2NativeModelPatcherAdapter
+from .runtime_model import LTX2NativeRuntime, LTX2NativeRuntimeBinder, LTX2NativeModelPatcherAdapter
 from .native_sampler import LTX2NativeKSampler
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
@@ -817,27 +816,118 @@ class LTX2NativePackedLinearProbe:
 
 
 
+
+class LTX2NativeBlockSwapProbe:
+    """Measure staging one complete mmap-backed transformer block to CUDA."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "native_model": ("LTX2_NATIVE_MODEL",),
+            "block_index": ("INT", {"default": 0, "min": 0, "max": 47}),
+        }}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native Block Swap Test"
+    DESCRIPTION = (
+        "Measures the RAM-to-CUDA transfer cost and VRAM footprint of one "
+        "complete transformer block. Original mmap-backed model weights are "
+        "never modified; no inference is performed."
+    )
+
+    def run(self, native_model, block_index):
+        import time
+        import torch
+
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        if not torch.cuda.is_available():
+            raise RuntimeError("Block swap test requires CUDA; CPU fallback is disabled")
+
+        blocks = native_model.model.transformer_blocks
+        index = int(block_index)
+        if index < 0 or index >= len(blocks):
+            raise ValueError(f"Block index {index} is outside 0..{len(blocks) - 1}")
+
+        block = blocks[index]
+        tensors = []
+        seen = set()
+        for tensor in list(block.parameters(recurse=True)) + list(block.buffers(recurse=True)):
+            if id(tensor) in seen or tensor.device.type == "meta":
+                continue
+            seen.add(id(tensor))
+            if tensor.device.type != "cpu":
+                raise RuntimeError(
+                    f"Block {index} contains a non-CPU source tensor ({tensor.device}); "
+                    "probe expects the mmap-backed CPU runtime."
+                )
+            tensors.append(tensor)
+
+        estimated = sum(t.numel() * t.element_size() for t in tensors)
+        device = torch.device("cuda")
+        free_before, total_vram = torch.cuda.mem_get_info(device)
+        allocated_before = torch.cuda.memory_allocated(device)
+        if estimated > int(free_before * 0.80):
+            report = "\n".join([
+                "LTX-2 NATIVE | BLOCK SWAP TEST",
+                f"Block: {index}/47",
+                f"CPU tensors: {len(tensors)}",
+                f"Estimated block payload: {estimated / (1024 ** 2):.1f} MiB",
+                f"CUDA free before test: {free_before / (1024 ** 2):.1f} MiB",
+                "Result: SKIPPED (insufficient VRAM headroom)",
+                "Model weights modified: NO",
+                "Inference executed: NO",
+            ])
+            return (report,)
+
+        staged = []
+        started = time.perf_counter()
+        try:
+            with torch.no_grad():
+                for tensor in tensors:
+                    staged.append(tensor.to(device=device, non_blocking=False))
+            torch.cuda.synchronize(device)
+            elapsed = time.perf_counter() - started
+            allocated_after = torch.cuda.memory_allocated(device)
+            peak = torch.cuda.max_memory_allocated(device)
+            report = "\n".join([
+                "LTX-2 NATIVE | BLOCK SWAP TEST",
+                f"Block: {index}/47",
+                f"CPU tensors staged: {len(staged)}",
+                f"Estimated source payload: {estimated / (1024 ** 2):.1f} MiB",
+                f"CUDA allocation increase: {(allocated_after - allocated_before) / (1024 ** 2):.1f} MiB",
+                f"CUDA peak increase: {(peak - allocated_before) / (1024 ** 2):.1f} MiB",
+                f"Transfer time: {elapsed:.3f} s",
+                f"Effective transfer rate: {estimated / max(elapsed, 1e-9) / (1024 ** 3):.2f} GiB/s",
+                f"Total CUDA VRAM: {total_vram / (1024 ** 2):.1f} MiB",
+                "Block forward executed: NO (transfer-only test)",
+                "Original mmap-backed weights modified: NO",
+                "CPU inference fallback: NO",
+            ])
+        finally:
+            staged.clear()
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
+        log.info(
+            "[LTX-2 NATIVE BLOCK-SWAP-TEST] block=%d bytes=%d transfer_s=%.4f",
+            index, estimated, elapsed,
+        )
+        return (report,)
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2GemmaGGUFLoader": LTX2GemmaGGUFLoader,
     "LTX2GemmaPromptFeatures": LTX2GemmaPromptFeatures,
     "LTX2AVTextConnectors": LTX2AVTextConnectors,
     "LTX2BuildConditioning": LTX2BuildConditioning,
-    "LTX2NativePackedLinearProbe": LTX2NativePackedLinearProbe,
-    "LTX2NativeModelAssemblyAudit": LTX2NativeModelAssemblyAudit,
+    "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeRuntimeBinder": LTX2NativeRuntimeBinder,
-    "LTX2NativeBoundLinearProbe": LTX2NativeBoundLinearProbe,
-    "LTX2NativeTransformerBlockProbe": LTX2NativeTransformerBlockProbe,
-    "LTX2NativeFullStackProbe": LTX2NativeFullStackProbe,
-    "LTX2NativeFullModelForwardProbe": LTX2NativeFullModelForwardProbe,
     "LTX2NativeModelPatcherAdapter": LTX2NativeModelPatcherAdapter,
     "LTX2NativeKSampler": LTX2NativeKSampler,
-    "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
-    "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
-    "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
-    "LTX2NativeGGUFMappingAudit": LTX2NativeGGUFMappingAudit,
-    "LTX2NativeGGUFBlockShapeAudit": LTX2NativeGGUFBlockShapeAudit,
-    "LTX2NativeGGUFMetaShapeAudit": LTX2NativeGGUFMetaShapeAudit,
-    "LTX2NativeGGUFConditioningPathAudit": LTX2NativeGGUFConditioningPathAudit,
+    "LTX2NativeBlockSwapProbe": LTX2NativeBlockSwapProbe,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -845,20 +935,9 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2GemmaPromptFeatures": "LTX-2 Beta: Gemma Prompt Features",
     "LTX2AVTextConnectors": "LTX-2 Beta: AV Text Connectors",
     "LTX2BuildConditioning": "LTX-2 Beta: Build CONDITIONING",
-    "LTX2NativePackedLinearProbe": "LTX-2 Native GGUF Packed Linear Probe",
-    "LTX2NativeModelAssemblyAudit": "LTX-2 Native GGUF Model Assembly Audit",
+    "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeRuntimeBinder": "LTX-2 Native GGUF Runtime Binder",
-    "LTX2NativeBoundLinearProbe": "LTX-2 Native GGUF Bound Linear Probe",
-    "LTX2NativeTransformerBlockProbe": "LTX-2 Native GGUF Transformer Block Probe",
-    "LTX2NativeFullStackProbe": "LTX-2 Native GGUF 48-Block Stack Probe",
-    "LTX2NativeFullModelForwardProbe": "LTX-2 Native GGUF Full Model Forward Probe",
     "LTX2NativeModelPatcherAdapter": "LTX-2 Native GGUF ModelPatcher Adapter",
     "LTX2NativeKSampler": "LTX-2 Native GGUF KSampler",
-    "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
-    "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
-    "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
-    "LTX2NativeGGUFMappingAudit": "LTX-2 Native GGUF Mapping Audit",
-    "LTX2NativeGGUFBlockShapeAudit": "LTX-2 Native GGUF Block Shape Audit",
-    "LTX2NativeGGUFMetaShapeAudit": "LTX-2 Native GGUF Meta Shape Audit",
-    "LTX2NativeGGUFConditioningPathAudit": "LTX-2 Native GGUF Conditioning Path Audit",
+    "LTX2NativeBlockSwapProbe": "LTX-2 Native Block Swap Test",
 }
