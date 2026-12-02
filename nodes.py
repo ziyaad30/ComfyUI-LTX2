@@ -13,6 +13,7 @@ from .conditioning import build_av_conditioning
 from .quant_linear import LTX2PackedKQuantLinear
 from .native_model import LTX2NativeModelAssemblyAudit
 from .runtime_model import LTX2NativeRuntimeBinder, LTX2NativeBoundLinearProbe, LTX2NativeTransformerBlockProbe, LTX2NativeFullStackProbe, LTX2NativeFullModelForwardProbe, LTX2NativeModelPatcherAdapter
+from .native_sampler import LTX2NativeKSampler
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
 
@@ -829,6 +830,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2NativeFullStackProbe": LTX2NativeFullStackProbe,
     "LTX2NativeFullModelForwardProbe": LTX2NativeFullModelForwardProbe,
     "LTX2NativeModelPatcherAdapter": LTX2NativeModelPatcherAdapter,
+    "LTX2NativeKSampler": LTX2NativeKSampler,
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
     "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
@@ -851,6 +853,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeFullStackProbe": "LTX-2 Native GGUF 48-Block Stack Probe",
     "LTX2NativeFullModelForwardProbe": "LTX-2 Native GGUF Full Model Forward Probe",
     "LTX2NativeModelPatcherAdapter": "LTX-2 Native GGUF ModelPatcher Adapter",
+    "LTX2NativeKSampler": "LTX-2 Native GGUF KSampler",
     "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
     "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
