@@ -583,7 +583,7 @@ def _sigma_schedule(steps):
     return tuple(vals)
 
 @torch.inference_mode()
-def sample_beta(native_model,positive,video_template,audio_template,steps,frame_rate,seed,causal_temporal_positioning=False):
+def sample_beta(native_model,positive,video_template,audio_template,steps,frame_rate,seed,causal_temporal_positioning=False,working_set_trim_interval=15):
     if not isinstance(native_model,LTX2NativeRuntime): raise TypeError("Expected native GGUF runtime")
     if not torch.cuda.is_available(): raise RuntimeError("CUDA required; CPU fallback disabled")
     if not isinstance(positive,(list,tuple)) or len(positive)!=1: raise ValueError("Expected one positive CONDITIONING entry")
@@ -620,8 +620,12 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
     # Explicitly trim the Windows process working set as streamed mmap pages
     # are consumed, otherwise the 8.6 GiB checkpoint can accumulate as resident
     # mapped pages throughout the denoising loop.
+    working_set_trim_interval = int(working_set_trim_interval)
+    if not 0 <= working_set_trim_interval <= 48:
+        raise ValueError("working_set_trim_interval must be between 0 (disabled) and 48")
     working_set_trimmer = getattr(native_model.model, "_ltx2_working_set_trimmer", None)
     if working_set_trimmer is not None:
+        working_set_trimmer.interval = max(1, working_set_trim_interval)
         working_set_trimmer.completed = 0
         working_set_trimmer.trim_count = 0
     try:
@@ -633,9 +637,8 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                 vo,ao=bw.forward(vo,ao,vctx,actx,mask,vpe,ape,vcross,across,modulation=modulation)
                 del bw
                 progress.update_absolute(si*48+bi+1)
-                if working_set_trimmer is not None:
-                    # Trigger the same 15-block trim cadence used by the
-                    # native runtime hooks; these hooks are bypassed here.
+                if working_set_trimmer is not None and working_set_trim_interval > 0:
+                    # Native transformer hooks are bypassed by this streamed sampler.
                     working_set_trimmer(None, None, None)
                 if (bi+1)%4==0 or bi==47:
                     torch.cuda.synchronize(); torch.cuda.empty_cache()
@@ -666,6 +669,6 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
         del setup
         gc.collect(); torch.cuda.empty_cache()
     elapsed=time.perf_counter()-started
-    trim_count = 0 if working_set_trimmer is None else working_set_trimmer.trim_count
-    log.info("[LTX-2 NATIVE BETA-PORT-02] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | elapsed=%.1fs | Windows mmap working-set trims=%d | explicit streamed AV", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), elapsed, trim_count)
+    trim_count = 0 if working_set_trimmer is None or working_set_trim_interval == 0 else working_set_trimmer.trim_count
+    log.info("[LTX-2 NATIVE BETA-PORT-03] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | elapsed=%.1fs | Windows mmap trim interval=%d blocks | trims=%d | explicit streamed AV", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), elapsed, working_set_trim_interval, trim_count)
     return ({**video,"samples":vs},{**audio,"samples":as_})
