@@ -114,7 +114,8 @@ class LTX2NativeBlockSwapSampler:
         context = context.to(device=device, dtype=torch.float32)
         # Keep the mask boolean: LTXAVModel._prepare_attention_mask converts it to the
         # correctly broadcast additive mask [B, 1, 1, T]. Casting to float here
-        # bypasses that conversion and silently breaks text attention.\n        attention_mask = attention_mask.to(device=device)
+        # bypasses that conversion and silently breaks text attention.
+        attention_mask = attention_mask.to(device=device)
 
         trimmer = getattr(model, "_ltx2_working_set_trimmer", None)
         temporary_trim_hooks = []
