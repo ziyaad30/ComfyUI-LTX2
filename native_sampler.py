@@ -155,11 +155,8 @@ class LTX2NativeKSampler:
             "required": {
                 "native_model": ("LTX2_NATIVE_MODEL",),
                 "positive": ("CONDITIONING",),
-                "negative": ("CONDITIONING",),
                 "latent": ("LATENT",),
                 "steps": ("INT", {"default": 8, "min": 1, "max": 50}),
-                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
-                "scheduler": (["distilled", "simple", "normal", "karras", "exponential"],),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
             }
         }
@@ -174,9 +171,8 @@ class LTX2NativeKSampler:
         "LTXAV model. Does not require ComfyUI's KSampler node."
     )
 
-    def sample(self, native_model, positive, negative, latent, steps, cfg, scheduler, seed):
+    def sample(self, native_model, positive, latent, steps, seed):
         import torch
-        import comfy.sample
         import comfy.samplers
         import comfy.model_management
         from .runtime_model import LTX2NativeRuntime, create_comfy_model_patcher
@@ -189,59 +185,31 @@ class LTX2NativeKSampler:
             raise TypeError("LATENT input must contain a 'samples' tensor")
 
         latent_image = latent["samples"]
-        # ComfyUI's prepare_noise already handles its NestedTensor AV latent
-        # container and preserves the shared seeded generator across streams.
-        if scheduler == "distilled":
-            # Match BETA B8 exactly: CUDA generator, one shared seed, video
-            # draw first and audio draw second.
-            noise = _prepare_distilled_noise(
-                latent_image, int(seed), latent.get("batch_index")
-            )
-        else:
-            noise = comfy.sample.prepare_noise(
-                latent_image, int(seed), latent.get("batch_index")
-            )
+        # BETA B8: one CUDA generator, seeded once; draw video then audio.
+        noise = _prepare_distilled_noise(
+            latent_image, int(seed), latent.get("batch_index")
+        )
 
         patcher = create_comfy_model_patcher(native_model)
+        # BETA B8 is distilled-only: fixed CFG=1, positive conditioning only,
+        # and FP32 compute for both AV streams.
+        patcher.model.manual_cast_dtype = torch.float32
         guider = comfy.samplers.CFGGuider(patcher)
-        model_sampling = patcher.get_model_object("model_sampling")
+        guider.set_conds(positive, [])
+        guider.set_cfg(1.0)
 
-        if scheduler == "distilled":
-            # Match the previous BETA sampler: eight steps use the exact
-            # official schedule; other counts resample that same curve.
-            sigmas = torch.tensor(
-                _distilled_sigma_schedule(int(steps)),
-                dtype=torch.float32,
-                device=patcher.load_device,
-            )
-            effective_steps = int(steps)
-            effective_cfg = 1.0
-            # BETA B8 executes the full AV path in FP32. The runtime binder
-            # defaults to FP16 for memory, so use FP32 for distilled parity.
-            patcher.model.manual_cast_dtype = torch.float32
-            # Keep the negative socket for compatibility with existing graphs,
-            # but distilled inference is positive-only (one model evaluation).
-            guider.set_conds(positive, [])
-            logger = logging.getLogger(__name__)
-            logger.info(
-                "LTX-2 distilled sampling: Euler, %d steps, CFG=1.0, "
-                "positive-only, FP32 compute, BETA-compatible CUDA noise; "
-                "BETA-resampled distilled sigma curve",
-                effective_steps
-            )
-        else:
-            sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, int(steps))
-            sigmas = sigmas.to(device=patcher.load_device, dtype=torch.float32)
-            effective_steps = int(sigmas.numel() - 1)
-            effective_cfg = float(cfg)
-            guider.set_conds(positive, negative)
-            logger = logging.getLogger(__name__)
-            logger.info(
-                "LTX-2 native sampling: Euler, %d steps, CFG=%.3f, scheduler=%s",
-                effective_steps, effective_cfg, scheduler
-            )
+        sigmas = torch.tensor(
+            _distilled_sigma_schedule(int(steps)),
+            dtype=torch.float32,
+            device=patcher.load_device,
+        )
+        effective_steps = int(steps)
+        logging.getLogger(__name__).info(
+            "LTX-2 distilled BETA-compatible sampling: Euler, %d steps, CFG=1.0, "
+            "positive-only, FP32, CUDA-seeded AV noise, resampled official distilled sigmas",
+            effective_steps,
+        )
 
-        guider.set_cfg(effective_cfg)
         sampler = LTX2EulerLoop()
         # One progress bar: cumulative transformer-block executions across
         # the actual schedule, not a separate denoising-step bar.
