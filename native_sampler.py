@@ -6,7 +6,6 @@ class LTX2BlockProgress:
     """Report cumulative transformer-block work across all denoising steps."""
 
     def __init__(self, model, total_steps, block_count=48):
-        import comfy.utils
 
         self.total = int(total_steps) * int(block_count)
         self.completed = 0
@@ -66,7 +65,6 @@ class LTX2EulerLoop:
         )
 
         total_steps = int(sigmas.numel() - 1)
-        progress = comfy.utils.ProgressBar(total_steps)
         with torch.inference_mode():
             for index in range(total_steps):
                 sigma = sigmas[index]
@@ -80,7 +78,6 @@ class LTX2EulerLoop:
                 delta = (samples - denoised) / sigma
                 samples = samples + (sigmas[index + 1] - sigma) * delta
                 del denoised, delta
-                progress.update_absolute(index + 1, total_steps)
 
         samples = sampling.inverse_noise_scaling(sigmas[-1], samples)
         return samples
