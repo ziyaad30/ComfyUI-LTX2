@@ -795,6 +795,94 @@ class LTX2NativeFullModelForwardProbe:
 
 
 
+
+class LTX2NativeBlockSwapController:
+    """Stage one complete native transformer block from mmap-backed CPU to CUDA."""
+
+    def __init__(self, model, device):
+        self.model = model
+        self.device = device
+        self.handles = []
+        self.cpu_parameters = []
+        self.cpu_buffers = []
+        self.completed = 0
+        self.active_bytes = 0
+        self.peak_staged_bytes = 0
+        self._active = False
+
+    def attach(self):
+        if self._active:
+            raise RuntimeError("Native block swap controller is already attached")
+        if len(self.model.transformer_blocks) != 48:
+            raise RuntimeError("Native block swap requires exactly 48 transformer blocks")
+        for block_index, block in enumerate(self.model.transformer_blocks):
+            params = [(p, p.data) for p in block.parameters(recurse=True)]
+            buffers = [(owner, name, value) for owner in block.modules()
+                       for name, value in owner._buffers.items() if value is not None]
+            self.cpu_parameters.append(params)
+            self.cpu_buffers.append(buffers)
+
+            def stage(module, inputs, index=block_index):
+                if self._active_bytes:
+                    raise RuntimeError("A native transformer block is already staged")
+                byte_count = 0
+                for parameter, cpu_value in self.cpu_parameters[index]:
+                    if parameter.data.device.type != "cpu":
+                        raise RuntimeError(f"Block {index}: expected CPU-backed parameter before staging")
+                    parameter.data = cpu_value.to(device=self.device, non_blocking=False)
+                    byte_count += parameter.data.numel() * parameter.data.element_size()
+                for owner, name, cpu_value in self.cpu_buffers[index]:
+                    owner._buffers[name] = cpu_value.to(device=self.device, non_blocking=False)
+                    byte_count += owner._buffers[name].numel() * owner._buffers[name].element_size()
+                self._active_bytes = byte_count
+                self.peak_staged_bytes = max(self.peak_staged_bytes, byte_count)
+
+            def offload(module, inputs, output, index=block_index):
+                try:
+                    import torch
+                    torch.cuda.synchronize(self.device)
+                    for parameter, cpu_value in self.cpu_parameters[index]:
+                        parameter.data = cpu_value
+                    for owner, name, cpu_value in self.cpu_buffers[index]:
+                        owner._buffers[name] = cpu_value
+                    self.completed += 1
+                finally:
+                    self._active_bytes = 0
+
+            self.handles.append(block.register_forward_pre_hook(stage))
+            try:
+                self.handles.append(block.register_forward_hook(offload, always_call=True))
+            except TypeError:
+                self.handles[-1].remove()
+                self.handles.append(block.register_forward_hook(offload))
+        self._active = True
+        return self
+
+    def detach(self):
+        for handle in self.handles:
+            handle.remove()
+        self.handles.clear()
+        if self._active_bytes:
+            import torch
+            torch.cuda.synchronize(self.device)
+        for index, block in enumerate(self.model.transformer_blocks):
+            for parameter, cpu_value in self.cpu_parameters[index]:
+                parameter.data = cpu_value
+            for owner, name, cpu_value in self.cpu_buffers[index]:
+                owner._buffers[name] = cpu_value
+        self._active_bytes = 0
+        self._active = False
+
+    def report(self):
+        return [
+            "Block swapping: CPU mmap -> one complete CUDA block -> CPU mmap",
+            f"Blocks staged/offloaded: {self.completed}/48",
+            f"Peak single-block staged weights: {self.peak_staged_bytes / (1024 ** 2):.1f} MiB",
+            "Pinned-memory staging: NO",
+            "Whole-model CUDA copy: NO",
+        ]
+
+
 class LTX2NativeRealLatentForwardProbe:
     """Run one full native LTXAV forward using user-supplied real latents and conditioning."""
 
@@ -952,6 +1040,36 @@ class LTX2NativeRealLatentForwardProbe:
             torch.cuda.synchronize(device)
             torch.cuda.empty_cache()
         return {"ui": {"text": [report]}, "result": (report,)}
+
+
+class LTX2NativeBlockSwapForwardProbe(LTX2NativeRealLatentForwardProbe):
+    """Run the real-latent native forward while swapping one full block at a time."""
+
+    TITLE = "LTX-2 Native Block-Swap Forward Test"
+    DESCRIPTION = (
+        "Runs the real native LTXAV forward with one complete transformer block "
+        "staged to CUDA at a time. All other blocks remain CPU mmap-backed."
+    )
+
+    def run(self, native_model, positive, video_latent, audio_latent, frame_rate, timestep):
+        import torch
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        controller = LTX2NativeBlockSwapController(
+            native_model.model, torch.device("cuda")
+        ).attach()
+        try:
+            result = super().run(
+                native_model, positive, video_latent, audio_latent, frame_rate, timestep
+            )
+        finally:
+            controller.detach()
+        report = result["result"][0]
+        report = report + "\\n" + "\\n".join(controller.report())
+        result["ui"]["text"] = [report]
+        result["result"] = (report,)
+        return result
+
 
 
 def create_comfy_model_patcher(native_model):
