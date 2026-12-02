@@ -188,3 +188,42 @@ class LTX2GGUFHandle:
 
     def tensor_info(self, name: str):
         return self.tensor_map[name][1]
+
+
+    def tensor_data(self, name: str):
+        """Return the tensor's original mmap-backed storage array.
+
+        This is a zero-copy accessor: it returns GGUFReader's existing array
+        directly. It does not call tobytes(), copy(), astype(), or convert the
+        tensor to a Torch tensor. Keep this handle alive while using the
+        returned array, and treat the storage as read-only.
+        """
+        try:
+            tensor, info = self.tensor_map[name]
+        except KeyError as exc:
+            raise KeyError(f"GGUF tensor not found: {name}") from exc
+
+        data = getattr(tensor, "data", None)
+        if data is None:
+            raise RuntimeError(f"GGUF tensor has no mapped storage: {name}")
+
+        actual_nbytes = int(getattr(data, "nbytes", -1))
+        if actual_nbytes != info.nbytes:
+            raise RuntimeError(
+                f"GGUF storage size changed for {name}: "
+                f"directory={info.nbytes}, array={actual_nbytes}"
+            )
+        return data
+
+    def iter_tensor_data(self, names=None):
+        """Yield (name, TensorInfo, mmap-backed array) without materialising data.
+
+        When names is supplied, iteration follows that sequence and fails on
+        the first missing tensor. With no names, tensors are yielded in GGUF
+        directory order.
+        """
+        selected = self.infos if names is None else names
+        for item in selected:
+            name = item.name if isinstance(item, TensorInfo) else str(item)
+            info = self.tensor_info(name)
+            yield name, info, self.tensor_data(name)
