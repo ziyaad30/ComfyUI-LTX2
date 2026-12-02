@@ -445,6 +445,8 @@ class LTX2NativeTransformerBlockProbe:
                 f"Video input/output: {tuple(vx.shape)} -> {tuple(out_v.shape)}",
                 f"Audio input/output: {tuple(ax.shape)} -> {tuple(out_a.shape)}",
                 f"Video/audio context tokens: {context_tokens}",
+                "RoPE/positional embeddings: omitted in this isolated block probe",
+                "Timesteps: synthetic zero modulation inputs",
                 f"Outputs finite: {finite}",
                 f"CUDA allocated before: {before / (1024 ** 2):.1f} MiB",
                 f"CUDA peak allocated during probe: {peak / (1024 ** 2):.1f} MiB",
