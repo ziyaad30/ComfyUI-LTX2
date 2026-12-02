@@ -1,11 +1,14 @@
 """Native LTX-2 sampling loop with block-level CPU working-set trimming."""
 from __future__ import annotations
 
+import logging
+
 
 class LTX2BlockProgress:
     """Report cumulative transformer-block work across all denoising steps."""
 
     def __init__(self, model, total_steps, block_count=48):
+        import comfy.utils
 
         self.total = int(total_steps) * int(block_count)
         self.completed = 0
