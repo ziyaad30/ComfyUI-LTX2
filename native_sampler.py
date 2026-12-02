@@ -5,14 +5,14 @@ import logging
 
 
 def _prepare_distilled_noise(latent_image, seed, batch_index=None):
-    """Match the BETA sampler's CUDA RNG and video-then-audio draw order."""
+    """Match BETA B8 exactly: one CUDA RNG, video noise first, audio second."""
     import torch
-    import comfy.sample
     import comfy.nested_tensor
 
-    if batch_index is not None or not getattr(latent_image, "is_nested", False):
-        return comfy.sample.prepare_noise(latent_image, int(seed), batch_index)
-
+    if batch_index is not None:
+        raise ValueError("BETA-compatible distilled sampling does not support batch_index")
+    if not getattr(latent_image, "is_nested", False):
+        raise TypeError("Distilled LTX-2 requires a nested [video, audio] LATENT")
     streams = latent_image.unbind()
     if len(streams) != 2:
         raise ValueError(
@@ -31,7 +31,6 @@ def _prepare_distilled_noise(latent_image, seed, batch_index=None):
         )
         noises.append(noise.to(dtype=source.dtype))
     return comfy.nested_tensor.NestedTensor(noises)
-
 
 DISTILLED_SIGMAS = (
     1.0, 0.99375, 0.9875, 0.98125, 0.975,
@@ -90,64 +89,8 @@ class LTX2BlockProgress:
         self.handles.clear()
 
 
-class LTX2EulerLoop:
-    """Own Euler denoising loop; uses ComfyUI's native guider/conditioning APIs."""
-
-    def __init__(self):
-        self.name = "LTX-2 Native Euler"
-
-    def max_denoise(self, model_wrap, sigmas):
-        sigma_max = float(model_wrap.inner_model.model_sampling.sigma_max)
-        sigma = float(sigmas[0])
-        import math
-        return math.isclose(sigma_max, sigma, rel_tol=1e-5) or sigma > sigma_max
-
-    def sample(
-        self, model_wrap, sigmas, extra_args, callback, noise,
-        latent_image=None, denoise_mask=None, disable_pbar=False,
-    ):
-        import logging
-        import torch
-        import comfy.samplers
-        import comfy.utils
-
-        if not torch.cuda.is_available():
-            raise RuntimeError("LTX-2 Native KSampler requires CUDA; CPU fallback is disabled")
-        if sigmas.ndim != 1 or sigmas.numel() < 2:
-            raise ValueError("LTX-2 Native KSampler requires at least one denoising interval")
-
-        extra_args = dict(extra_args)
-        extra_args["denoise_mask"] = denoise_mask
-        model_k = comfy.samplers.KSamplerX0Inpaint(model_wrap, sigmas)
-        model_k.latent_image = latent_image
-        model_k.noise = noise
-
-        sampling = model_wrap.inner_model.model_sampling
-        samples = sampling.noise_scaling(
-            sigmas[0], noise, latent_image, self.max_denoise(model_wrap, sigmas)
-        )
-
-        total_steps = int(sigmas.numel() - 1)
-        with torch.inference_mode():
-            for index in range(total_steps):
-                sigma = sigmas[index]
-                # calc_cond_batch concatenates per-sample timesteps, so the
-                # custom Euler loop must expand the scalar schedule value.
-                batch_size = int(noise.shape[0])
-                timestep = sigma.reshape(1).expand(batch_size)
-                denoised = model_k(samples, timestep, **extra_args)
-                if callback is not None:
-                    callback(index, denoised, samples, total_steps)
-                delta = (samples - denoised) / sigma
-                samples = samples + (sigmas[index + 1] - sigma) * delta
-                del denoised, delta
-
-        samples = sampling.inverse_noise_scaling(sigmas[-1], samples)
-        return samples
-
-
 class LTX2NativeKSampler:
-    """Standalone ComfyUI node with its own denoising loop."""
+    """BETA-parity distilled sampler using raw native LTXAV velocity predictions."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -157,6 +100,7 @@ class LTX2NativeKSampler:
                 "positive": ("CONDITIONING",),
                 "latent": ("LATENT",),
                 "steps": ("INT", {"default": 8, "min": 1, "max": 50}),
+                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.1}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
             }
         }
@@ -167,14 +111,14 @@ class LTX2NativeKSampler:
     CATEGORY = "LTX-2 Native/Sampling"
     TITLE = "LTX-2 Native GGUF KSampler"
     DESCRIPTION = (
-        "Runs the repository's own Euler denoising loop around the native mmap-backed "
-        "LTXAV model. Does not require ComfyUI's KSampler node."
+        "BETA-compatible distilled AV Euler sampler. Calls the native LTXAV model "
+        "directly for raw velocity, then performs explicit velocity-to-X0 and Euler updates."
     )
 
-    def sample(self, native_model, positive, latent, steps, seed):
+    def sample(self, native_model, positive, latent, steps, frame_rate, seed):
+        import logging
         import torch
-        import comfy.samplers
-        import comfy.model_management
+        import comfy.nested_tensor
         from .runtime_model import LTX2NativeRuntime, create_comfy_model_patcher
 
         if not isinstance(native_model, LTX2NativeRuntime):
@@ -183,54 +127,95 @@ class LTX2NativeKSampler:
             raise RuntimeError("LTX-2 Native KSampler requires CUDA; CPU fallback is disabled")
         if not isinstance(latent, dict) or "samples" not in latent:
             raise TypeError("LATENT input must contain a 'samples' tensor")
+        if not isinstance(positive, (list, tuple)) or len(positive) != 1:
+            raise ValueError("BETA-compatible sampling requires one positive CONDITIONING entry")
+
+        context = positive[0][0]
+        metadata = positive[0][1] if len(positive[0]) > 1 else {}
+        attention_mask = metadata.get("attention_mask")
+        if not isinstance(context, torch.Tensor) or context.ndim != 3 or context.shape[-1] != 7680:
+            raise ValueError("Positive context must be the processed AV tensor [B,T,7680]")
+        if not isinstance(attention_mask, torch.Tensor):
+            raise ValueError("Positive CONDITIONING must include its boolean attention_mask")
+        if attention_mask.dtype != torch.bool or tuple(attention_mask.shape) != tuple(context.shape[:2]):
+            raise ValueError("Attention mask must be boolean and match the context batch/token dimensions")
 
         latent_image = latent["samples"]
-        # BETA B8: one CUDA generator, seeded once; draw video then audio.
-        noise = _prepare_distilled_noise(
-            latent_image, int(seed), latent.get("batch_index")
-        )
+        noise = _prepare_distilled_noise(latent_image, int(seed), latent.get("batch_index"))
+        samples = list(noise.unbind())
+        latent_streams = list(latent_image.unbind())
+        if len(samples) != 2 or len(latent_streams) != 2:
+            raise ValueError("Expected exactly [video, audio] latent streams")
+        if any(tuple(a.shape) != tuple(b.shape) for a, b in zip(samples, latent_streams)):
+            raise ValueError("Generated AV noise shapes do not match the latent templates")
 
+        # BETA B8 uses the latent inputs only as shape/dtype templates. It starts
+        # from pure seeded noise: no Comfy noise_scaling and no latent addition.
+        context = context.to(device="cuda", dtype=torch.float32)
+        attention_mask = attention_mask.to(device="cuda")
         patcher = create_comfy_model_patcher(native_model)
-        # BETA B8 is distilled-only: fixed CFG=1, positive conditioning only,
-        # and FP32 compute for both AV streams.
         patcher.model.manual_cast_dtype = torch.float32
-        guider = comfy.samplers.CFGGuider(patcher)
-        guider.set_conds(positive, [])
-        guider.set_cfg(1.0)
-
-        sigmas = torch.tensor(
-            _distilled_sigma_schedule(int(steps)),
-            dtype=torch.float32,
-            device=patcher.load_device,
-        )
-        effective_steps = int(steps)
+        sigmas = _distilled_sigma_schedule(int(steps))
+        total_steps = int(steps)
         logging.getLogger(__name__).info(
-            "LTX-2 distilled BETA-compatible sampling: Euler, %d steps, CFG=1.0, "
-            "positive-only, FP32, CUDA-seeded AV noise, resampled official distilled sigmas",
-            effective_steps,
+            "LTX-2 BETA-parity sampler: %d steps, CFG=1.0, positive-only, "
+            "FP32, frame_rate=%.2f, pure CUDA noise, raw velocity -> X0 -> Euler",
+            total_steps, float(frame_rate),
         )
 
-        sampler = LTX2EulerLoop()
-        # One progress bar: cumulative transformer-block executions across
-        # the actual schedule, not a separate denoising-step bar.
-        block_progress = LTX2BlockProgress(native_model.model, effective_steps, 48)
+        block_progress = LTX2BlockProgress(native_model.model, total_steps, 48)
         try:
-            output = guider.sample(
-                noise,
-                latent_image,
-                sampler,
-                sigmas,
-                denoise_mask=latent.get("noise_mask"),
-                callback=None,
-                disable_pbar=False,
-                seed=int(seed),
-            )
+            patcher.patch_model(device_to=patcher.load_device)
+            diffusion_model = patcher.model.diffusion_model
+            with torch.inference_mode():
+                for index, (sigma, sigma_next) in enumerate(zip(sigmas[:-1], sigmas[1:])):
+                    timestep = torch.full(
+                        (samples[0].shape[0],), float(sigma),
+                        device="cuda", dtype=torch.float32,
+                    )
+                    # This is the raw LTXAVModel output, before BaseModel's
+                    # model_sampling.calculate_denoised conversion.
+                    velocity = diffusion_model(
+                        samples,
+                        timestep,
+                        context=context,
+                        attention_mask=attention_mask,
+                        frame_rate=float(frame_rate),
+                        transformer_options={},
+                    )
+                    if not isinstance(velocity, (list, tuple)) or len(velocity) != 2:
+                        raise RuntimeError("Native LTXAV forward did not return [video_velocity, audio_velocity]")
+
+                    next_samples = []
+                    for stream_index, (sample, stream_velocity) in enumerate(zip(samples, velocity)):
+                        if tuple(stream_velocity.shape) != tuple(sample.shape):
+                            raise RuntimeError(
+                                f"AV stream {stream_index} velocity shape {tuple(stream_velocity.shape)} "
+                                f"does not match sample {tuple(sample.shape)}"
+                            )
+                        # Exact BETA B8 conversion, including sample-dtype rounding.
+                        x0 = (
+                            sample.to(torch.float32)
+                            - stream_velocity.to(torch.float32) * float(sigma)
+                        ).to(sample.dtype)
+                        euler_velocity = (
+                            sample.to(torch.float32) - x0.to(torch.float32)
+                        ) / float(sigma)
+                        updated = (
+                            sample.to(torch.float32)
+                            + euler_velocity * (float(sigma_next) - float(sigma))
+                        ).to(sample.dtype)
+                        if not torch.isfinite(updated).all():
+                            raise RuntimeError(f"AV stream {stream_index} produced NaN or Inf")
+                        next_samples.append(updated)
+                    samples = next_samples
+                    del velocity, next_samples
+                    torch.cuda.empty_cache()
         finally:
             block_progress.close()
-        output = output.to(
-            device=comfy.model_management.intermediate_device(),
-            dtype=comfy.model_management.intermediate_dtype(),
-        )
+            patcher.unpatch_model(device_to=patcher.offload_device)
+
+        output = comfy.nested_tensor.NestedTensor(samples)
         result = dict(latent)
         result["samples"] = output
         return (result,)
