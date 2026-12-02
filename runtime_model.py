@@ -203,7 +203,6 @@ def bind_native_model(handle, conditioning, *, model_dtype=None):
                     parent._buffers[leaf] = value
                 else:
                     setattr(parent, leaf, torch.nn.Parameter(value, requires_grad=False))
-                zero_copy_count += 1
                 type_counts[info.ggml_type] += 1
             bound.append(name)
 
