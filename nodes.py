@@ -11,7 +11,7 @@ from .gemma_encoder import encode_features, load_gemma
 from .connectors import encode_av_contexts
 from .conditioning import build_av_conditioning
 from .quant_linear import LTX2PackedKQuantLinear
-from .runtime_model import LTX2NativeRuntime, LTX2NativeRuntimeBinder, LTX2NativeModelPatcherAdapter, LTX2NativeFullStackProbe
+from .runtime_model import LTX2NativeRuntime, LTX2NativeRuntimeBinder, LTX2NativeModelPatcherAdapter, LTX2NativeFullStackProbe, LTX2NativeRealLatentForwardProbe, LTX2NativeRealLatentForwardProbe
 from .native_sampler import LTX2NativeKSampler
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
@@ -1118,6 +1118,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2NativeBlockSwapProbe": LTX2NativeBlockSwapProbe,
     "LTX2NativeSingleBlockForwardProbe": LTX2NativeSingleBlockForwardProbe,
     "LTX2NativeFullStackProbe": LTX2NativeFullStackProbe,
+    "LTX2NativeRealLatentForwardProbe": LTX2NativeRealLatentForwardProbe,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -1132,4 +1133,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeBlockSwapProbe": "LTX-2 Native Block Swap Test",
     "LTX2NativeSingleBlockForwardProbe": "LTX-2 Native Single-Block Forward Test",
     "LTX2NativeFullStackProbe": "LTX-2 Native 48-Block Stack Test",
+    "LTX2NativeRealLatentForwardProbe": "LTX-2 Native Real-Latent Forward Test",
 }
