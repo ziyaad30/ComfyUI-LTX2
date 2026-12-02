@@ -1,10 +1,10 @@
 # ComfyUI-LTX2-Native
 
-## Current milestone: INIT-08 — full native LTXAV forward integration
+## Current milestone: INIT-10 — ComfyUI MODEL / ModelPatcher integration
 
-**INIT-07 is PASS on the target GTX 1650.** The new `LTX-2 Native GGUF Transformer Block Probe` executed ComfyUI's real `BasicAVTransformerBlock` at `transformer_blocks.0` with tiny synthetic video/audio/context inputs. Video output `(1, 2, 4096)` and audio output `(1, 2, 2048)` were finite. CUDA allocation was 9.7 MiB before and 110.1 MiB peak during the probe. GGUF weights remained CPU mmap-backed and were staged per Linear forward; no full checkpoint copy/dequantization or CPU inference fallback occurred.
+**INIT-09 is PASS on the target GTX 1650.** `LTX-2 Native GGUF Full Model Forward Probe` called ComfyUI's actual `LTXAVModel.forward()` and executed video/audio patchification, timestep/AdaLN preparation, AV context split/projection, RoPE, all 48 transformer blocks, and output projection/unpatchification. Video and audio output shapes matched their inputs and were finite. CUDA allocation was 9.2 MiB before and 617.4 MiB peak. GGUF weights remained CPU mmap-backed; no full checkpoint copy/dequantization or CPU inference fallback occurred.
 
-This isolated test intentionally omits RoPE/positional embeddings and uses synthetic zero timestep modulation. It validates the block's executable attention/FFN paths, **not** production positional conditioning, full-sequence memory behaviour, ModelPatcher/offload lifecycle, or end-to-end denoising. INIT-08 will integrate the real model-level forward inputs before sampler integration.
+**INIT-10 adds the standard ComfyUI MODEL socket.** `LTX-2 Native GGUF ModelPatcher Adapter` wraps the existing mmap-bound native model in ComfyUI's LTXAV BaseModel and ModelPatcher interfaces. It is an integration implementation and still requires the user's one-step KSampler validation; it is not yet a generation PASS.
 
 ## Completed foundation: INIT-04B — GGUF/native state mapping diagnostics
 
