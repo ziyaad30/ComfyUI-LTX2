@@ -12,7 +12,7 @@ from .connectors import encode_av_contexts
 from .conditioning import build_av_conditioning
 from .quant_linear import LTX2PackedKQuantLinear
 from .native_model import LTX2NativeModelAssemblyAudit
-from .runtime_model import LTX2NativeRuntimeBinder, LTX2NativeBoundLinearProbe, LTX2NativeTransformerBlockProbe, LTX2NativeFullStackProbe
+from .runtime_model import LTX2NativeRuntimeBinder, LTX2NativeBoundLinearProbe, LTX2NativeTransformerBlockProbe, LTX2NativeFullStackProbe, LTX2NativeFullModelForwardProbe
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
 
@@ -826,7 +826,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2NativeRuntimeBinder": LTX2NativeRuntimeBinder,
     "LTX2NativeBoundLinearProbe": LTX2NativeBoundLinearProbe,
     "LTX2NativeTransformerBlockProbe": LTX2NativeTransformerBlockProbe,
-    "LTX2NativeFullStackProbe": LTX2NativeFullStackProbe,
+    "LTX2NativeFullStackProbe": LTX2NativeFullStackProbe,\n    "LTX2NativeFullModelForwardProbe": LTX2NativeFullModelForwardProbe,
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
     "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
@@ -846,7 +846,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeRuntimeBinder": "LTX-2 Native GGUF Runtime Binder",
     "LTX2NativeBoundLinearProbe": "LTX-2 Native GGUF Bound Linear Probe",
     "LTX2NativeTransformerBlockProbe": "LTX-2 Native GGUF Transformer Block Probe",
-    "LTX2NativeFullStackProbe": "LTX-2 Native GGUF 48-Block Stack Probe",
+    "LTX2NativeFullStackProbe": "LTX-2 Native GGUF 48-Block Stack Probe",\n    "LTX2NativeFullModelForwardProbe": "LTX-2 Native GGUF Full Model Forward Probe",
     "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
     "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
