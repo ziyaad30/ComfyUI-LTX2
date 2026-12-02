@@ -589,7 +589,7 @@ class LTX2GemmaGGUFLoader:
     RETURN_TYPES = ("LTX2_GEMMA",)
     RETURN_NAMES = ("gemma_encoder",)
     FUNCTION = "load"
-    CATEGORY = "LTX-2 Native"
+    CATEGORY = "LTX-2 Native/Text"
     TITLE = "LTX-2 Native: Gemma GGUF Loader"
 
     def load(self, gemma_gguf, connector_safetensors, llama_wheel_path, gpu_layers, context, batch):
@@ -614,7 +614,7 @@ class LTX2GemmaPromptFeatures:
     RETURN_TYPES = ("LTX2_TEXT_FEATURES", "LTX2_ATTENTION_MASK")
     RETURN_NAMES = ("projected_features", "attention_mask")
     FUNCTION = "encode"
-    CATEGORY = "LTX-2 Native"
+    CATEGORY = "LTX-2 Native/Text"
     TITLE = "LTX-2 Native: Gemma Prompt Features"
 
     def encode(self, gemma_encoder, prompt, projection_chunk_rows):
@@ -639,7 +639,7 @@ class LTX2AVTextConnectors:
     RETURN_TYPES = ("LTX2_VIDEO_CONTEXT", "LTX2_AUDIO_CONTEXT", "LTX2_ATTENTION_MASK")
     RETURN_NAMES = ("video_context", "audio_context", "attention_mask")
     FUNCTION = "apply"
-    CATEGORY = "LTX-2 Native"
+    CATEGORY = "LTX-2 Native/Text"
     TITLE = "LTX-2 Native: AV Text Connectors"
 
     def apply(self, gemma_encoder, projected_features, attention_mask):
@@ -664,7 +664,7 @@ class LTX2BuildConditioning:
     RETURN_TYPES = ("CONDITIONING",)
     RETURN_NAMES = ("conditioning",)
     FUNCTION = "build"
-    CATEGORY = "LTX-2 Native"
+    CATEGORY = "LTX-2 Native/Text"
     TITLE = "LTX-2 Native: Build CONDITIONING"
 
     def build(self, video_context, audio_context, attention_mask):
