@@ -853,8 +853,10 @@ class LTX2NativeBlockSwapController:
             try:
                 self.handles.append(block.register_forward_hook(offload, always_call=True))
             except TypeError:
-                self.handles[-1].remove()
-                self.handles.append(block.register_forward_hook(offload))
+                raise RuntimeError(
+                    "This PyTorch build lacks always_call forward hooks; "
+                    "safe block offload after a failed forward cannot be guaranteed"
+                )
         self._active = True
         return self
 
