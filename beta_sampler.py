@@ -40,7 +40,7 @@ class GGUFBlockWeights:
         self.reader = reader
         self.block_index = int(block_index)
         self.prefix = f"transformer_blocks.{self.block_index}."
-        self.entries = {info.name: info for info in reader.infos}
+        self.entries = reader.tensor_map
         self.quant_counts = {}
         self.linear_count = 0
         self.ffn_shapes = {}
@@ -566,7 +566,7 @@ def _sigma_schedule(steps):
     vals[0]=base[0]; vals[-1]=base[-1]
     return tuple(vals)
 
-def sample_beta(native_model,positive,video_template,audio_template,steps,frame_rate,seed):
+def sample_beta(native_model,positive,video_template,audio_template,steps,frame_rate,seed,causal_temporal_positioning=False):
     if not isinstance(native_model,LTX2NativeRuntime): raise TypeError("Expected native GGUF runtime")
     if not torch.cuda.is_available(): raise RuntimeError("CUDA required; CPU fallback disabled")
     if not isinstance(positive,(list,tuple)) or len(positive)!=1: raise ValueError("Expected one positive CONDITIONING entry")
@@ -580,7 +580,7 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
     vc,ac=torch.split(context.to(device="cuda",dtype=torch.float32),[3840,3840],dim=-1)
     mask=mask.to(device="cuda").view(b,1,1,-1).contiguous()
     vs,as_=video["samples"],audio["samples"]
-    vt,at,vcoords,acoords=_patchify(vs,as_,False)
+    vt,at,vcoords,acoords=_patchify(vs,as_,causal_temporal_positioning)
     vt=vt.to(device="cuda",dtype=torch.float32).contiguous(); at=at.to(device="cuda",dtype=torch.float32).contiguous()
     vcoords=vcoords.to(device="cuda",dtype=torch.float32); acoords=acoords.to(device="cuda",dtype=torch.float32)
     nv,na=vt.shape[1],at.shape[1]
@@ -607,7 +607,8 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
                 del bw
                 progress.update_absolute(si*48+bi+1)
                 if (bi+1)%4==0 or bi==47:
-                    torch.cuda.synchronize(); gc.collect(); torch.cuda.empty_cache()
+                    torch.cuda.synchronize(); gc.collect()
+                    if (bi+1)%4==0 or bi==47: torch.cuda.empty_cache()
             final=GGUFBlockWeights(handle,47)
             vtok=_final_stream(final,vo,"adaln_single","scale_shift_table","proj_out.weight",VIDEO_DIM,sigma)
             atok=_final_stream(final,ao,"audio_adaln_single","audio_scale_shift_table","audio_proj_out.weight",AUDIO_DIM,sigma)
@@ -626,7 +627,7 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
             vs,as_=next_v,next_a
             del modulation,vo,ao,final,vtok,atok,vv,av
             if si+1<len(sigmas)-1:
-                vt,at,_,_=_patchify(vs,as_,False)
+                vt,at,_,_=_patchify(vs,as_,causal_temporal_positioning)
                 video_hidden=setup.global_linear("patchify_proj.weight",vt.to(device="cuda",dtype=torch.float32).contiguous(),128,VIDEO_DIM)
                 audio_hidden=setup.global_linear("audio_patchify_proj.weight",at.to(device="cuda",dtype=torch.float32).contiguous(),128,AUDIO_DIM)
                 del vt,at
