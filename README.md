@@ -1,5 +1,42 @@
 # ComfyUI-LTX2-Native
 
+## INIT-11 — block memory trimming and standalone native KSampler
+
+The native runtime now registers a post-forward hook on each of the 48 LTXAV
+transformer blocks. Every 15 completed blocks it runs Python garbage collection
+and, on Windows, calls the current process's `EmptyWorkingSet` API. This asks
+Windows to trim pageable CPU working-set pages, including resident GGUF mmap
+pages, rather than merely clearing the CUDA allocator cache. It does not copy
+or close the GGUF mapping. The first target is bounded resident RAM; page faults
+and speed must be measured on the user's machine.
+
+New node: **LTX-2 Native GGUF KSampler**.
+
+This node owns the Euler denoising loop and progress bar. It uses ComfyUI's
+native CFG guider, conditioning preparation, model sampling transforms, and
+scheduler sigma calculation, but it does **not** require ComfyUI's KSampler
+node or the ModelPatcher Adapter node in the workflow. The adapter is created
+internally around the already-bound native LTXAV model. Initial sampler support
+is Euler with simple, normal, Karras, or exponential sigma schedules.
+
+### Test workflow
+
+1. **LTX-2 Native GGUF Loader (Init)** → `gguf_handle`.
+2. **LTX-2 Native GGUF Runtime Binder**: connect `gguf_handle` and the actual
+   processed 7680-wide `CONDITIONING`; use its `native_model` output.
+3. **LTX-2 Native GGUF KSampler**: connect `native_model`, positive and
+   negative `CONDITIONING`, and the LTXAV `LATENT`. Start with 1 step and a
+   tiny latent for the first integration test.
+4. Do not connect **LTX-2 Native GGUF ModelPatcher Adapter** or ComfyUI's
+   standard **KSampler** for this test. The custom node returns a `LATENT`.
+
+The memory trim interval is currently fixed at 15 completed transformer
+blocks. The custom sampler currently implements Euler only; additional sampler
+algorithms will be added after this direct native path is validated. This
+milestone is implementation-complete but **not yet user-tested**.
+
+---
+
 ## Current milestone: INIT-10 — ComfyUI MODEL / ModelPatcher integration
 
 **INIT-09 is PASS on the target GTX 1650.** `LTX-2 Native GGUF Full Model Forward Probe` called ComfyUI's actual `LTXAVModel.forward()` and executed video/audio patchification, timestep/AdaLN preparation, AV context split/projection, RoPE, all 48 transformer blocks, and output projection/unpatchification. Video and audio output shapes matched their inputs and were finite. CUDA allocation was 9.2 MiB before and 617.4 MiB peak. GGUF weights remained CPU mmap-backed; no full checkpoint copy/dequantization or CPU inference fallback occurred.
