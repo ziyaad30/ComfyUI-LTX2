@@ -246,6 +246,6 @@ The probe compares four deterministic CUDA input vectors against an independent 
 
 New node: **LTX-2 Native GGUF Model Assembly Audit**.
 
-Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` to this node and run it. A passing report must show all native Linear weights mapped, no missing required Linear biases, no matched state shape incompatibilities, and every GGUF tensor represented in the native LTXAV state dictionary. The report also lists the 58 expected native-only connector entries, if present.
+Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` to this node. Also connect the `CONDITIONING` output from **LTX-2 Beta: Build CONDITIONING** to the audit's `conditioning` input. The audit uses the actual conditioning feature dimension to determine whether the native embedding connector path is bypassed. For the INIT-05A feature dimension of 7680, the missing audio embedding connector parameters are correctly classified as bypassed rather than required checkpoint weights. Core transformer mappings, biases, shape compatibility, and full GGUF tensor coverage remain strict pass conditions.
 
 The audit constructs the installed ComfyUI `LTXAVModel` with metadata-only Linear parameters on PyTorch's `meta` device. It does not read tensor payloads, copy weights, allocate RAM/VRAM parameter storage, or run inference. **INIT-06B is not yet a MODEL loader or sampler.** Its purpose is to establish the exact module-to-GGUF mapping required by the next runtime assembly stage.
