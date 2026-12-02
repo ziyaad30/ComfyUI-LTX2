@@ -319,3 +319,26 @@ generation PASS. The first user test should be a minimal one-step KSampler
 run with tiny valid AV latents. Verify the adapter loads without trying to
 materialize the full GGUF, then check the first denoising step, output latent
 shapes, CUDA peak and system RAM. Do not begin with a full-length video.
+
+
+### INIT-10.1 — mmap-aware sampling memory fix
+
+The first KSampler attempt exposed two incorrect assumptions in the initial
+adapter: it reported the full 8.6 GiB GGUF file as resident model memory, and
+ComfyUI's normal ModelPatcher attempted to pin read-only mmap parameter storage.
+The LTXAV BaseModel also cast the processed 7680-wide conditioning to FP32 on
+CUDA.
+
+The adapter now uses a dedicated mmap-aware ModelPatcher:
+- No normal checkpoint weight pinning or whole-model transfer.
+- No standard partial-load/unload of mmap-backed parameters.
+- A 1-byte persistent model footprint; ComfyUI still accounts for sampling
+  inference memory separately.
+- FP16 conditioning and activation casting.
+- Per-forward matrix staging remains in the native Linear implementation.
+
+**This is a corrective implementation, not yet a verified KSampler PASS.**
+The next test is the same tiny one-step AV KSampler run. Expected changes are
+that the repeated `Pin error` warnings disappear and the conditioning stage
+does not allocate an FP32 copy on CUDA. If sampling reaches the first native
+model forward, report the next traceback or the completed step.
