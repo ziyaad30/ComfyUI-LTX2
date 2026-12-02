@@ -24,6 +24,17 @@ The next milestone is native ComfyUI MODEL construction and fused Q3_K/Q5_K
 Linear execution. Do not remove the existing B8 node pack until that
 MODEL loader and a one-step native forward have been validated.
 
+## Developer tests
+
+Run the zero-copy accessor regression tests from the repository root:
+
+    python -m unittest discover -s tests -v
+
+These tests use small fake tensor-storage objects. They verify that the accessors
+return the exact original storage objects, preserve iteration order, reject
+missing names, and detect unexpected storage-size changes. They do not load a
+checkpoint or claim CUDA/model-forward validation.
+
 ## Install
 
 1. Copy this folder into ComfyUI/custom_nodes/ComfyUI-LTX2-Native.
