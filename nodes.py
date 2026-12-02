@@ -12,6 +12,7 @@ from .connectors import encode_av_contexts
 from .conditioning import build_av_conditioning
 from .quant_linear import LTX2PackedKQuantLinear
 from .runtime_model import LTX2NativeRuntime, LTX2NativeRuntimeBinder, LTX2NativeModelPatcherAdapter, LTX2NativeFullStackProbe, LTX2NativeRealLatentForwardProbe, LTX2NativeBlockSwapForwardProbe, LTX2NativeBlockSwapEulerStep
+from .native_block_swap_sampler import LTX2NativeBlockSwapSampler
 from .native_sampler import LTX2NativeKSampler
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
@@ -1121,6 +1122,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2NativeRealLatentForwardProbe": LTX2NativeRealLatentForwardProbe,
     "LTX2NativeBlockSwapForwardProbe": LTX2NativeBlockSwapForwardProbe,
     "LTX2NativeBlockSwapEulerStep": LTX2NativeBlockSwapEulerStep,
+    "LTX2NativeBlockSwapSampler": LTX2NativeBlockSwapSampler,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -1138,4 +1140,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeRealLatentForwardProbe": "LTX-2 Native Real-Latent Forward Test",
     "LTX2NativeBlockSwapForwardProbe": "LTX-2 Native Block-Swap Forward Test",
     "LTX2NativeBlockSwapEulerStep": "LTX-2 Native Block-Swap Euler Step",
+    "LTX2NativeBlockSwapSampler": "LTX-2 Native Block-Swap Sampler",
 }
