@@ -884,6 +884,7 @@ class LTX2NativeBlockSwapProbe:
             return (report,)
 
         staged = []
+        torch.cuda.reset_peak_memory_stats(device)
         started = time.perf_counter()
         try:
             with torch.no_grad():
