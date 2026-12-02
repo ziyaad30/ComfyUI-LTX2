@@ -381,11 +381,34 @@ class LTX2NativeGGUFMetaShapeAudit:
                     if len(parts) > 2:
                         unexpected_block_roots[parts[2]] += 1
 
+            native_block_counts = Counter()
+            for name in expected:
+                if name.startswith("transformer_blocks."):
+                    parts = name.split(".")
+                    if len(parts) > 2:
+                        native_block_counts[parts[1]] += 1
+            gguf_block_counts = Counter()
+            for name in actual_names:
+                if name.startswith("transformer_blocks."):
+                    parts = name.split(".")
+                    if len(parts) > 2:
+                        gguf_block_counts[parts[1]] += 1
+            native_block_zero = sorted(
+                name for name in expected if name.startswith("transformer_blocks.0.")
+            )
+            unmatched_block_zero = sorted(
+                name for name in unexpected if name.startswith("transformer_blocks.0.")
+            )
+
             passed = not missing and not unexpected and not mismatched
             lines = [
                 "LTX-2 NATIVE GGUF | META MODEL STATE-DICT AUDIT",
                 f"GGUF tensors: {gguf_handle.tensor_count}",
                 f"Native LTXAV state entries: {len(expected)}",
+                f"Native model num_layers: {getattr(model, 'num_layers', 'unknown')}",
+                f"Native transformer block modules: {len(getattr(model, 'transformer_blocks', []))}",
+                f"Native state entries in block 0: {native_block_counts.get('0', 0)}",
+                f"GGUF tensor entries in block 0: {gguf_block_counts.get('0', 0)}",
                 f"Exact-name matches: {len(matched)}",
                 f"Missing native entries: {len(missing)}",
                 f"Unmatched GGUF entries: {len(unexpected)}",
@@ -393,6 +416,12 @@ class LTX2NativeGGUFMetaShapeAudit:
                 f"Matched 2D shapes requiring GGUF transpose: {len(transposed_shapes)}",
                 f"Matched shape incompatibilities: {len(mismatched)}",
             ]
+            if native_block_zero:
+                lines.append("Native block-0 state names (first 24):")
+                lines.extend(f"  {name}" for name in native_block_zero[:24])
+            if unmatched_block_zero:
+                lines.append("Unmatched GGUF block-0 names (first 24):")
+                lines.extend(f"  {name}" for name in unmatched_block_zero[:24])
             if transposed_shapes:
                 lines.append("GGUF transpose examples (first 12):")
                 lines.extend(
