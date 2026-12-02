@@ -755,7 +755,10 @@ class LTX2NativePackedLinearProbe:
         with torch.inference_mode():
             actual = layer(x).cpu().numpy()
 
-        raw = np.asarray(gguf_handle.tensor_data(tensor_name)).view(np.uint8).reshape(-1)
+        mapped = np.asarray(gguf_handle.tensor_data(tensor_name))
+        if not mapped.flags.c_contiguous:
+            raise RuntimeError(f"{tensor_name}: mmap tensor storage is not C-contiguous")
+        raw = mapped.view(np.uint8).reshape(-1)
         block_bytes = 110 if expected_quant == "Q3_K" else 176
         blocks_per_row = in_features // 256
         total_blocks = out_features * blocks_per_row
