@@ -3,7 +3,7 @@
 A clean, independent ComfyUI custom-node package for the native LTX-2 19B
 GGUF loader and sampler work.
 
-## Current status: INIT-04A — meta-only native LTXAV state-dict audit
+## Current status: INIT-04B — GGUF/native state mapping diagnostics
 
 The package currently registers the loader and diagnostic nodes:
 
@@ -20,9 +20,11 @@ The package currently registers the loader and diagnostic nodes:
   It verifies eight major module families across all 48 blocks and selected
   global tensors; it does not instantiate the model or load weights.
 - **LTX-2 Native GGUF Meta Shape Audit** — builds the native ComfyUI LTXAV
-  module skeleton on the meta device and compares the complete expected
-  state-dict names and shapes against the GGUF directory, without allocating
-  parameter storage or reading tensor payloads.
+  module skeleton on the meta device and compares expected state-dict names
+  and shapes against the GGUF directory. It separately reports exact matches,
+  2D shapes that appear transposed in GGUF, true shape incompatibilities,
+  missing native entries, and unmatched GGUF entries by prefix. No parameter
+  storage is allocated and no tensor payloads are read.
 - The `LTX2_GGUF` handle now exposes `tensor_data(name)` and
   `iter_tensor_data(names=None)`. These return the reader's original tensor
   storage arrays directly, with no `tobytes()`, NumPy copy, dtype conversion,
@@ -45,7 +47,7 @@ complete state-dict compatibility or a successful model forward.
 
 
 
-## INIT-04A — meta-only native LTXAV state-dict audit
+## INIT-04B — GGUF/native state mapping diagnostics
 
 After INIT-03A and INIT-03B pass, connect the loader to **LTX-2 Native GGUF
 Meta Shape Audit**. This diagnostic constructs ComfyUI's actual
@@ -57,9 +59,12 @@ The model skeleton contains metadata-only tensors: no parameter storage is
 allocated in system RAM or VRAM, no GGUF payload is read, and no CUDA allocation
 or CPU inference fallback is attempted. This is the first complete
 state-dictionary comparison, but it is still not a weight load or model forward.
-A PASS means the complete GGUF directory matches the installed ComfyUI
-`LTXAVModel` names and shapes under the constructor's current default
-configuration; it does not yet validate quantized execution or sampling.
+GGUF stores matrix dimensions in its own orientation, so the audit now
+recognizes reversed 2D shapes as a likely layout transpose without modifying
+any data. Those are reported separately from genuine shape incompatibilities.
+Unmatched names remain visible and must be reconciled before any weight loader
+is implemented. This diagnostic does not yet validate quantized execution or
+sampling.
 
 ## INIT-03B — transformer block shape consistency
 
