@@ -33,6 +33,37 @@ def _prepare_distilled_noise(latent_image, seed, batch_index=None):
     return comfy.nested_tensor.NestedTensor(noises)
 
 
+DISTILLED_SIGMAS = (
+    1.0, 0.99375, 0.9875, 0.98125, 0.975,
+    0.909375, 0.725, 0.421875, 0.0,
+)
+
+
+def _distilled_sigma_schedule(steps):
+    """Match BETA B8: preserve official 8-step sigmas, resample for other counts."""
+    steps = int(steps)
+    if not 1 <= steps <= 50:
+        raise ValueError("Distilled steps must be between 1 and 50")
+    if steps == 8:
+        return DISTILLED_SIGMAS
+
+    segments = len(DISTILLED_SIGMAS) - 1
+    values = []
+    for i in range(steps + 1):
+        position = (i / steps) * segments
+        left = min(int(position), segments)
+        right = min(left + 1, segments)
+        fraction = position - left
+        value = (
+            DISTILLED_SIGMAS[left] * (1.0 - fraction)
+            + DISTILLED_SIGMAS[right] * fraction
+        )
+        values.append(float(value))
+    values[0] = DISTILLED_SIGMAS[0]
+    values[-1] = DISTILLED_SIGMAS[-1]
+    return tuple(values)
+
+
 class LTX2BlockProgress:
     """Report cumulative transformer-block work across all denoising steps."""
 
@@ -126,7 +157,7 @@ class LTX2NativeKSampler:
                 "positive": ("CONDITIONING",),
                 "negative": ("CONDITIONING",),
                 "latent": ("LATENT",),
-                "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
+                "steps": ("INT", {"default": 8, "min": 1, "max": 50}),
                 "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
                 "scheduler": (["distilled", "simple", "normal", "karras", "exponential"],),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
@@ -176,15 +207,14 @@ class LTX2NativeKSampler:
         model_sampling = patcher.get_model_object("model_sampling")
 
         if scheduler == "distilled":
-            # Canonical LTX-2 distilled stage-1 schedule from Lightricks.
-            # This is fixed at eight steps; do not regenerate it from the
-            # inherited LTXV/FLUX model-sampling shift.
+            # Match the previous BETA sampler: eight steps use the exact
+            # official schedule; other counts resample that same curve.
             sigmas = torch.tensor(
-                [1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0],
+                _distilled_sigma_schedule(int(steps)),
                 dtype=torch.float32,
                 device=patcher.load_device,
             )
-            effective_steps = 8
+            effective_steps = int(steps)
             effective_cfg = 1.0
             # BETA B8 executes the full AV path in FP32. The runtime binder
             # defaults to FP16 for memory, so use FP32 for distilled parity.
@@ -194,9 +224,10 @@ class LTX2NativeKSampler:
             guider.set_conds(positive, [])
             logger = logging.getLogger(__name__)
             logger.info(
-                "LTX-2 distilled sampling: Euler, 8 steps, CFG=1.0, "
+                "LTX-2 distilled sampling: Euler, %d steps, CFG=1.0, "
                 "positive-only, FP32 compute, BETA-compatible CUDA noise; "
-                "canonical fixed sigma schedule"
+                "BETA-resampled distilled sigma curve",
+                effective_steps
             )
         else:
             sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, int(steps))
