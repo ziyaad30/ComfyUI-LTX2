@@ -192,6 +192,7 @@ class LTX2NativeKSampler:
                         attention_mask=numeric_attention_mask,
                         frame_rate=float(frame_rate),
                         transformer_options={},
+                        a_timestep=timestep,
                     )
                     if not isinstance(velocity, (list, tuple)) or len(velocity) != 2:
                         raise RuntimeError("Native LTXAV forward did not return [video_velocity, audio_velocity]")
