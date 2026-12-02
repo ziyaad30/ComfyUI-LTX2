@@ -443,7 +443,7 @@ class LTX2NativeFullStackProbe:
         free_before, total_vram = torch.cuda.mem_get_info(device)
         reserve = 512 * 1024 * 1024
         if free_before < reserve:
-            return {"ui": {"text": ["\\n".join([
+            return {"ui": {"text": ["\n".join([
                 "LTX-2 NATIVE | 48-BLOCK STACK TEST",
                 f"CUDA free before: {free_before / (1024 ** 2):.1f} MiB",
                 f"Safety reserve: {reserve / (1024 ** 2):.1f} MiB",
@@ -533,7 +533,7 @@ class LTX2NativeFullStackProbe:
             elapsed = time.perf_counter() - started
             cuda_peak = torch.cuda.max_memory_allocated(device)
             ram_after = process_memory()
-            report = "\\n".join([
+            report = "\n".join([
                 "LTX-2 NATIVE | 48-BLOCK STACK TEST",
                 f"Blocks executed: {completed}/48",
                 f"Video output: {tuple(vx.shape)}",
