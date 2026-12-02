@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 import torch.nn.functional as F
+import warnings
 
 from .kquant_kernels import _fused_kquant_linear
 
@@ -93,12 +94,17 @@ class LTX2DenseLinear:
             raise RuntimeError(f"{tensor_name}: mmap byte view size mismatch")
         dtype_name, numpy_dtype, torch_dtype = DENSE_TYPES[kind]
         values = np.frombuffer(raw, dtype=numpy_dtype)
+        # Transfer directly from the read-only mmap view to CUDA. Avoid a
+        # second full-size pageable CPU copy of each checkpoint matrix.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+            mapped_tensor = torch.from_numpy(values)
         if kind == 30:
-            weight = torch.from_numpy(values.copy()).view(torch.bfloat16)
+            weight = mapped_tensor.view(torch.bfloat16)
             if str(device).startswith("cuda") and torch.cuda.get_device_capability(torch.device(device))[0] < 8:
                 weight = weight.to(dtype=torch.float16)
         else:
-            weight = torch.from_numpy(values.copy())
+            weight = mapped_tensor
         weight = weight.reshape(out_features, in_features).to(device=torch.device(device))
         bias = None
         bias_info = None
@@ -191,7 +197,11 @@ class LTX2PackedKQuantLinear:
         raw = storage.view(np.uint8).reshape(-1)
         if raw.nbytes != info.nbytes:
             raise RuntimeError(f"{tensor_name}: byte view size mismatch")
-        packed = torch.from_numpy(raw.copy()).to(torch.device(device))
+        # Avoid raw.copy(): transfer the mmap-backed byte view directly.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+            mapped_bytes = torch.from_numpy(raw)
+        packed = mapped_bytes.to(torch.device(device))
         layer = cls(packed, in_features, out_features, qtype, tensor_name)
         layer.gguf_dimensions = tuple(info.shape)
         layer.payload_bytes = info.nbytes
@@ -264,10 +274,12 @@ def _read_dense_bias_from_handle(handle, tensor_name, out_features, device, targ
     raw = mapped.view(np.uint8).reshape(-1)
     dtype_name, numpy_dtype, _ = DENSE_TYPES[kind]
     values = np.frombuffer(raw, dtype=numpy_dtype)
+    # Bias vectors transfer directly from mmap without an intermediate copy.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+        bias = torch.from_numpy(values)
     if kind == 30:
-        bias = torch.from_numpy(values.copy()).view(torch.bfloat16)
-    else:
-        bias = torch.from_numpy(values.copy())
+        bias = bias.view(torch.bfloat16)
     return bias.to(device=device, dtype=target_dtype), {
         "name": tensor_name, "dtype": dtype_name, "bytes": info.nbytes
     }
