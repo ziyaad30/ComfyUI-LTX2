@@ -249,3 +249,39 @@ New node: **LTX-2 Native GGUF Model Assembly Audit**.
 Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` to this node. Also connect the `CONDITIONING` output from **LTX-2 Beta: Build CONDITIONING** to the audit's `conditioning` input. The audit uses the actual conditioning feature dimension to determine whether the native embedding connector path is bypassed. For the INIT-05A feature dimension of 7680, the missing video and audio embedding connector parameters are classified as bypassed rather than required checkpoint weights. Both connectors are skipped by the native preprocessing bypass for this already-processed conditioning. Core transformer mappings, biases, shape compatibility, and full GGUF tensor coverage remain strict pass conditions.
 
 The audit constructs the installed ComfyUI `LTXAVModel` with metadata-only Linear parameters on PyTorch's `meta` device. It does not read tensor payloads, copy weights, allocate RAM/VRAM parameter storage, or run inference. **INIT-06B is not yet a MODEL loader or sampler.** Its purpose is to establish the exact module-to-GGUF mapping required by the next runtime assembly stage.
+
+
+## INIT-06C — mmap-backed native runtime binding
+
+New nodes:
+
+- **LTX-2 Native GGUF Runtime Binder** — constructs the installed ComfyUI
+  `LTXAVModel` using a custom ComfyUI manual-cast Linear operation, then
+  binds the checkpoint's 3,510 tensors as read-only CPU mmap-backed parameters.
+  Q3_K/Q5_K Linear weights remain packed uint8; dense F32/BF16 parameters are
+  exposed as zero-copy typed views. The already-processed 7,680-feature
+  CONDITIONING path bypasses both native embedding connector modules, which
+  are replaced with Identity modules so no missing meta parameters remain.
+- **LTX-2 Native GGUF Bound Linear Probe** — exercises one selected bound
+  Linear module on CUDA and compares it with the existing independent packed
+  or dense loader. Choices cover Q3_K, Q5_K, and BF16.
+
+### Run INIT-06C
+
+1. Connect **LTX-2 Native GGUF Loader (Init)** output `gguf_handle` to
+   **LTX-2 Native GGUF Runtime Binder** input `gguf_handle`.
+2. Connect **LTX-2 Beta: Build CONDITIONING** output `conditioning` to
+   **LTX-2 Native GGUF Runtime Binder** input `conditioning`.
+3. Run the binder. It should report 3,510/3,510 bound tensors, 1,344 packed
+   K-quant Linear weights, zero unbound tensors, zero remaining meta parameters,
+   and no checkpoint payload copy or CUDA weight allocation.
+4. Connect the binder's `native_model` output to
+   **LTX-2 Native GGUF Bound Linear Probe**.
+5. Run the probe for Q3_K, Q5_K, and BF16 in separate executions. Each selected
+   matrix is staged to CUDA only for its forward; the rest of the checkpoint
+   remains mmap-backed on CPU.
+
+This stage validates parameter binding and individual bound Linear execution.
+It does not yet return a ComfyUI `MODEL`, execute a complete transformer
+block, or run the KSampler/scheduler. The next gate is a native AV transformer
+block forward with ComfyUI's model-loading/offload lifecycle.
