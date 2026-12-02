@@ -76,7 +76,7 @@ class LTX2NativeModelAssemblyAudit:
             weight_name = f"{module_name}.weight" if module_name else "weight"
             entry = infos.get(weight_name)
             if entry is None:
-                if connector_bypassed and module_name.startswith("audio_embeddings_connector."):
+                if connector_bypassed and (module_(name.startswith("audio_embeddings_connector.") or name.startswith("video_embeddings_connector.")) or module_name.startswith("video_embeddings_connector.")):
                     linear_bypassed.append(weight_name)
                     continue
                 linear_bad.append((weight_name, "missing"))
