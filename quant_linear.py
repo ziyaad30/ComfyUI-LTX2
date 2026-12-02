@@ -85,7 +85,10 @@ class LTX2DenseLinear:
             raise ValueError(f"{tensor_name}: payload bytes {info.nbytes} != expected {expected_bytes}")
         if not torch.cuda.is_available() and str(device).startswith("cuda"):
             raise RuntimeError("LTX-2 dense GGUF linear requires CUDA; CPU fallback is disabled")
-        raw = np.asarray(handle.tensor_data(tensor_name)).view(np.uint8).reshape(-1)
+        mapped = np.asarray(handle.tensor_data(tensor_name))
+        if not mapped.flags.c_contiguous:
+            raise RuntimeError(f"{tensor_name}: mmap tensor storage is not C-contiguous")
+        raw = mapped.view(np.uint8).reshape(-1)
         if raw.nbytes != info.nbytes:
             raise RuntimeError(f"{tensor_name}: mmap byte view size mismatch")
         dtype_name, numpy_dtype, torch_dtype = DENSE_TYPES[kind]
@@ -183,6 +186,8 @@ class LTX2PackedKQuantLinear:
         if not torch.cuda.is_available() and str(device).startswith("cuda"):
             raise RuntimeError("LTX-2 K-quant linear requires CUDA; CPU fallback is disabled")
         storage = np.asarray(handle.tensor_data(tensor_name))
+        if not storage.flags.c_contiguous:
+            raise RuntimeError(f"{tensor_name}: mmap tensor storage is not C-contiguous")
         raw = storage.view(np.uint8).reshape(-1)
         if raw.nbytes != info.nbytes:
             raise RuntimeError(f"{tensor_name}: byte view size mismatch")
@@ -253,7 +258,10 @@ def _read_dense_bias_from_handle(handle, tensor_name, out_features, device, targ
     expected_bytes = out_features * (4 if kind == 0 else 2)
     if info.nbytes != expected_bytes:
         raise ValueError(f"{tensor_name}: bias payload byte count mismatch")
-    raw = np.asarray(handle.tensor_data(tensor_name)).view(np.uint8).reshape(-1)
+    mapped = np.asarray(handle.tensor_data(tensor_name))
+    if not mapped.flags.c_contiguous:
+        raise RuntimeError(f"{tensor_name}: mmap tensor storage is not C-contiguous")
+    raw = mapped.view(np.uint8).reshape(-1)
     dtype_name, numpy_dtype, _ = DENSE_TYPES[kind]
     values = np.frombuffer(raw, dtype=numpy_dtype)
     if kind == 30:
