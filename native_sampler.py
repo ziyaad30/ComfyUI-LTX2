@@ -4,6 +4,35 @@ from __future__ import annotations
 import logging
 
 
+def _prepare_distilled_noise(latent_image, seed, batch_index=None):
+    """Match the BETA sampler's CUDA RNG and video-then-audio draw order."""
+    import torch
+    import comfy.sample
+    import comfy.nested_tensor
+
+    if batch_index is not None or not getattr(latent_image, "is_nested", False):
+        return comfy.sample.prepare_noise(latent_image, int(seed), batch_index)
+
+    streams = latent_image.unbind()
+    if len(streams) != 2:
+        raise ValueError(
+            f"Distilled LTX-2 expects nested [video, audio] latents; got {len(streams)} streams"
+        )
+
+    generator = torch.Generator(device="cuda")
+    generator.manual_seed(int(seed))
+    noises = []
+    for source in streams:
+        noise = torch.randn(
+            tuple(source.shape),
+            generator=generator,
+            device="cuda",
+            dtype=torch.float32,
+        )
+        noises.append(noise.to(dtype=source.dtype))
+    return comfy.nested_tensor.NestedTensor(noises)
+
+
 class LTX2BlockProgress:
     """Report cumulative transformer-block work across all denoising steps."""
 
@@ -131,9 +160,16 @@ class LTX2NativeKSampler:
         latent_image = latent["samples"]
         # ComfyUI's prepare_noise already handles its NestedTensor AV latent
         # container and preserves the shared seeded generator across streams.
-        noise = comfy.sample.prepare_noise(
-            latent_image, int(seed), latent.get("batch_index")
-        )
+        if scheduler == "distilled":
+            # Match BETA B8 exactly: CUDA generator, one shared seed, video
+            # draw first and audio draw second.
+            noise = _prepare_distilled_noise(
+                latent_image, int(seed), latent.get("batch_index")
+            )
+        else:
+            noise = comfy.sample.prepare_noise(
+                latent_image, int(seed), latent.get("batch_index")
+            )
 
         patcher = create_comfy_model_patcher(native_model)
         guider = comfy.samplers.CFGGuider(patcher)
@@ -150,13 +186,17 @@ class LTX2NativeKSampler:
             )
             effective_steps = 8
             effective_cfg = 1.0
+            # BETA B8 executes the full AV path in FP32. The runtime binder
+            # defaults to FP16 for memory, so use FP32 for distilled parity.
+            patcher.model.manual_cast_dtype = torch.float32
             # Keep the negative socket for compatibility with existing graphs,
             # but distilled inference is positive-only (one model evaluation).
             guider.set_conds(positive, [])
             logger = logging.getLogger(__name__)
             logger.info(
                 "LTX-2 distilled sampling: Euler, 8 steps, CFG=1.0, "
-                "positive-only; canonical fixed sigma schedule"
+                "positive-only, FP32 compute, BETA-compatible CUDA noise; "
+                "canonical fixed sigma schedule"
             )
         else:
             sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, int(steps))
