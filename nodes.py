@@ -161,14 +161,83 @@ class LTX2NativeGGUFTensorProbe:
         return (report,)
 
 
+class LTX2NativeGGUFMappingAudit:
+    """Audit GGUF tensor-name coverage against the native LTXAV module layout."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"gguf_handle": ("LTX2_GGUF",)}}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "audit"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Mapping Audit"
+
+    def audit(self, gguf_handle):
+        if not isinstance(gguf_handle, LTX2GGUFHandle):
+            raise TypeError("Input is not an LTX2_GGUF handle")
+
+        names = set(gguf_handle.tensor_map)
+        checks = {
+            "video self-attention": "transformer_blocks.{i}.attn1.to_q.weight",
+            "video text cross-attention": "transformer_blocks.{i}.attn2.to_q.weight",
+            "audio self-attention": "transformer_blocks.{i}.audio_attn1.to_q.weight",
+            "audio text cross-attention": "transformer_blocks.{i}.audio_attn2.to_q.weight",
+            "audio-to-video attention": "transformer_blocks.{i}.audio_to_video_attn.to_q.weight",
+            "video-to-audio attention": "transformer_blocks.{i}.video_to_audio_attn.to_q.weight",
+            "video feed-forward": "transformer_blocks.{i}.ff.net.0.proj.weight",
+            "audio feed-forward": "transformer_blocks.{i}.audio_ff.net.0.proj.weight",
+        }
+
+        lines = [
+            "LTX-2 NATIVE GGUF | LTXAV NAME-MAPPING AUDIT",
+            f"Checkpoint tensors: {gguf_handle.tensor_count}",
+        ]
+        all_ok = True
+        for label, template in checks.items():
+            present = sum(
+                template.format(i=i) in names for i in range(48)
+            )
+            ok = present == 48
+            all_ok = all_ok and ok
+            lines.append(f"{label}: {present}/48 {'PASS' if ok else 'MISSING'}")
+
+        globals_required = (
+            "patchify_proj.weight",
+            "audio_patchify_proj.weight",
+            "adaln_single.emb.timestep_embedder.linear_1.weight",
+            "audio_adaln_single.linear.weight",
+            "audio_scale_shift_table",
+        )
+        for name in globals_required:
+            ok = name in names
+            all_ok = all_ok and ok
+            lines.append(f"Global {name}: {'PASS' if ok else 'MISSING'}")
+
+        lines.extend([
+            f"Native LTXAV key-layout compatibility: {'PASS' if all_ok else 'FAIL'}",
+            "Model instantiated: NO",
+            "Weights converted or copied: NO",
+            "CUDA allocation: NO",
+        ])
+        log.info(
+            "[LTX-2 NATIVE INIT-03A] LTXAV key mapping audit %s",
+            "PASS" if all_ok else "FAIL",
+        )
+        return ("\n".join(lines),)
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
     "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
+    "LTX2NativeGGUFMappingAudit": LTX2NativeGGUFMappingAudit,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
     "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
+    "LTX2NativeGGUFMappingAudit": "LTX-2 Native GGUF Mapping Audit",
 }
