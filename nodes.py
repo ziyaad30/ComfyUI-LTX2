@@ -228,11 +228,97 @@ class LTX2NativeGGUFMappingAudit:
         return ("\n".join(lines),)
 
 
+
+class LTX2NativeGGUFBlockShapeAudit:
+    """Compare tensor shapes for matching parameter names across all 48 blocks."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"gguf_handle": ("LTX2_GGUF",)}}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "audit"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Block Shape Audit"
+
+    def audit(self, gguf_handle):
+        if not isinstance(gguf_handle, LTX2GGUFHandle):
+            raise TypeError("Input is not an LTX2_GGUF handle")
+
+        import re
+        pattern = re.compile(r"^transformer_blocks\\.(\\d+)\\.(.+)$")
+        groups = {}
+        for info in gguf_handle.infos:
+            match = pattern.match(info.name)
+            if match is None:
+                continue
+            block_id = int(match.group(1))
+            suffix = match.group(2)
+            groups.setdefault(suffix, {})[block_id] = info
+
+        complete = []
+        partial = []
+        mismatched = []
+        for suffix, block_map in sorted(groups.items()):
+            count = len(block_map)
+            if count != 48:
+                partial.append((suffix, count))
+                continue
+            shapes = {}
+            for info in block_map.values():
+                shapes.setdefault(info.shape, 0)
+                shapes[info.shape] += 1
+            if len(shapes) == 1:
+                shape, _ = next(iter(shapes.items()))
+                complete.append((suffix, shape))
+            else:
+                mismatched.append((suffix, shapes))
+
+        lines = [
+            "LTX-2 NATIVE GGUF | 48-BLOCK SHAPE CONSISTENCY AUDIT",
+            f"Checkpoint tensors: {gguf_handle.tensor_count}",
+            f"Unique transformer parameter names: {len(groups)}",
+            f"Names present in all 48 blocks: {len(complete)}",
+            f"Names with shape mismatch across blocks: {len(mismatched)}",
+            f"Names present in only some blocks: {len(partial)}",
+        ]
+        if mismatched:
+            lines.append("Shape mismatches (first 20):")
+            for suffix, shapes in mismatched[:20]:
+                detail = "; ".join(
+                    f"{shape}: {count} blocks"
+                    for shape, count in sorted(shapes.items(), key=lambda item: str(item[0]))
+                )
+                lines.append(f"  {suffix} | {detail}")
+        if partial:
+            lines.append("Partial block coverage (first 20):")
+            for suffix, count in partial[:20]:
+                lines.append(f"  {suffix}: {count}/48")
+        consistent = not mismatched
+        lines.extend([
+            f"Full-block shape consistency: {'PASS' if consistent else 'FAIL'}",
+            "Tensor payloads read: NO",
+            "Weights converted or copied: NO",
+            "Torch tensors created: NO",
+            "CUDA allocation: NO",
+        ])
+        log.info(
+            "[LTX-2 NATIVE INIT-03B] block shape consistency %s | full=%d | mismatch=%d | partial=%d",
+            "PASS" if consistent else "FAIL",
+            len(complete),
+            len(mismatched),
+            len(partial),
+        )
+        return ("\\n".join(lines),)
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
     "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
     "LTX2NativeGGUFMappingAudit": LTX2NativeGGUFMappingAudit,
+    "LTX2NativeGGUFBlockShapeAudit": LTX2NativeGGUFBlockShapeAudit,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -240,4 +326,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
     "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
     "LTX2NativeGGUFMappingAudit": "LTX-2 Native GGUF Mapping Audit",
+    "LTX2NativeGGUFBlockShapeAudit": "LTX-2 Native GGUF Block Shape Audit",
 }
