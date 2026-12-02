@@ -10,6 +10,7 @@ from .gguf_mmap import LTX2GGUFHandle
 from .gemma_encoder import encode_features, load_gemma
 from .connectors import encode_av_contexts
 from .conditioning import build_av_conditioning
+from .quant_linear import LTX2PackedKQuantLinear
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
 
@@ -671,11 +672,130 @@ class LTX2BuildConditioning:
 
 
 
+class LTX2NativePackedLinearProbe:
+    """Validate mmap-backed Q3_K/Q5_K Linear against independent CPU dequantization."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "gguf_handle": ("LTX2_GGUF",),
+            "projection": ([
+                "Q3_K | transformer_blocks.10.attn1.to_q.weight",
+                "Q5_K | transformer_blocks.0.attn1.to_q.weight",
+            ],),
+        }}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Packed Linear Probe"
+    OUTPUT_NODE = True
+
+    def run(self, gguf_handle, projection):
+        import numpy as np
+        import torch
+        from gguf.quants import Q3_K, Q5_K
+
+        if not isinstance(gguf_handle, LTX2GGUFHandle):
+            raise TypeError("Input is not an LTX2_GGUF handle")
+        cases = {
+            "Q3_K | transformer_blocks.10.attn1.to_q.weight": (
+                "transformer_blocks.10.attn1.to_q.weight", "Q3_K", Q3_K
+            ),
+            "Q5_K | transformer_blocks.0.attn1.to_q.weight": (
+                "transformer_blocks.0.attn1.to_q.weight", "Q5_K", Q5_K
+            ),
+        }
+        tensor_name, expected_quant, decoder = cases[projection]
+        info = gguf_handle.tensor_info(tensor_name)
+        if info.ggml_type != expected_quant:
+            raise ValueError(
+                f"{tensor_name}: expected {expected_quant}, found {info.ggml_type}"
+            )
+        if len(info.shape) != 2:
+            raise ValueError(f"{tensor_name}: expected rank-2 tensor, got {info.shape}")
+        in_features, out_features = map(int, info.shape)
+        if (in_features, out_features) != (4096, 4096):
+            raise ValueError(
+                f"{tensor_name}: expected GGUF [4096,4096], got {info.shape}"
+            )
+        if not torch.cuda.is_available():
+            raise RuntimeError("Packed Linear probe requires CUDA; CPU fallback is disabled")
+
+        layer = LTX2PackedKQuantLinear.from_handle(gguf_handle, tensor_name)
+        tokens = 4
+        idx = np.arange(in_features, dtype=np.float32)
+        cpu_input = np.stack([
+            np.sin(idx * np.float32(0.013 + i * 0.001))
+            + np.cos(idx * np.float32(0.007 + i * 0.0007))
+            for i in range(tokens)
+        ]).astype(np.float32)
+        x = torch.from_numpy(cpu_input.copy()).to("cuda")
+        with torch.inference_mode():
+            actual = layer(x).cpu().numpy()
+
+        raw = np.asarray(gguf_handle.tensor_data(tensor_name)).view(np.uint8).reshape(-1)
+        block_bytes = 110 if expected_quant == "Q3_K" else 176
+        blocks_per_row = in_features // 256
+        total_blocks = out_features * blocks_per_row
+        expected_payload = total_blocks * block_bytes
+        if raw.nbytes != expected_payload:
+            raise RuntimeError(
+                f"{tensor_name}: mmap payload {raw.nbytes} != expected {expected_payload}"
+            )
+        reference = np.empty((tokens, out_features), dtype=np.float32)
+        for first in range(0, total_blocks, 4096):
+            count = min(4096, total_blocks - first)
+            if count % blocks_per_row:
+                raise RuntimeError("CPU reference chunk is not row aligned")
+            packed = raw[first * block_bytes:(first + count) * block_bytes].copy()
+            packed = packed.reshape(count, block_bytes)
+            decoded = decoder.dequantize_blocks(packed).reshape(-1, in_features).astype(
+                np.float32, copy=False
+            )
+            first_row = first // blocks_per_row
+            reference[:, first_row:first_row + decoded.shape[0]] = cpu_input @ decoded.T
+
+        delta = np.abs(actual - reference)
+        max_abs = float(delta.max())
+        passed = bool(np.allclose(actual, reference, rtol=1e-4, atol=1e-4))
+        report = "\\n".join([
+            "LTX-2 NATIVE GGUF | MMAP PACKED LINEAR REFERENCE",
+            f"Tensor: {tensor_name}",
+            f"Quantization: {expected_quant}",
+            f"GGUF dimensions [in,out]: {list(info.shape)}",
+            f"Native Linear dimensions [out,in]: [{out_features},{in_features}]",
+            f"Packed mmap bytes: {info.nbytes:,}",
+            f"Input vectors: {tokens}",
+            f"Maximum absolute difference: {max_abs:.9g}",
+            "Tolerance: rtol=1e-4, atol=1e-4",
+            f"Independent CPU reference: {'PASS' if passed else 'FAIL'}",
+            "Packed matrix copied to CUDA: YES (selected tensor only)",
+            "Full checkpoint copied or dequantized: NO",
+            "Model-wide weight allocation: NO",
+            "CUDA inference fallback: NO",
+            "Test: INIT-06A",
+        ])
+        del layer, x
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        if not passed:
+            raise RuntimeError(report)
+        log.info(
+            "[LTX-2 NATIVE INIT-06A] packed Linear reference PASS | type=%s | tensor=%s | max_abs=%.7g",
+            expected_quant, tensor_name, max_abs
+        )
+        return {"ui": {"text": [report]}, "result": (report,)}
+
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2GemmaGGUFLoader": LTX2GemmaGGUFLoader,
     "LTX2GemmaPromptFeatures": LTX2GemmaPromptFeatures,
     "LTX2AVTextConnectors": LTX2AVTextConnectors,
     "LTX2BuildConditioning": LTX2BuildConditioning,
+    "LTX2NativePackedLinearProbe": LTX2NativePackedLinearProbe,
     "LTX2NativeGGUFLoader": LTX2NativeGGUFLoader,
     "LTX2NativeGGUFInspector": LTX2NativeGGUFInspector,
     "LTX2NativeGGUFTensorProbe": LTX2NativeGGUFTensorProbe,
@@ -690,6 +810,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2GemmaPromptFeatures": "LTX-2 Native: Gemma Prompt Features",
     "LTX2AVTextConnectors": "LTX-2 Native: AV Text Connectors",
     "LTX2BuildConditioning": "LTX-2 Native: Build CONDITIONING",
+    "LTX2NativePackedLinearProbe": "LTX-2 Native GGUF Packed Linear Probe",
     "LTX2NativeGGUFLoader": "LTX-2 Native GGUF Loader (Init)",
     "LTX2NativeGGUFInspector": "LTX-2 Native GGUF Inspector",
     "LTX2NativeGGUFTensorProbe": "LTX-2 Native GGUF Tensor Probe",
