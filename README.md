@@ -39,6 +39,19 @@ and every listed global tensor should report `PASS`. This is a name-layout
 compatibility check against ComfyUI's LTXAV module structure, not proof of
 complete state-dict compatibility or a successful model forward.
 
+
+## INIT-03B — transformer block shape consistency
+
+After INIT-03A passes, connect the loader's `gguf_handle` output to
+**LTX-2 Native GGUF Block Shape Audit**. This diagnostic groups every tensor
+under `transformer_blocks.N` by its parameter-name suffix, then compares the
+recorded GGUF shapes for the same parameter across all 48 blocks. It reports
+complete coverage, shape mismatches, and partial coverage (with compact,
+limited examples). It reads only tensor-directory metadata: no tensor payload
+is accessed, no Torch tensors are created, and no model or CUDA memory is
+allocated. This is an internal consistency check, not yet a comparison against
+the installed ComfyUI model's complete state dictionary.
+
 ## Runtime probe
 
 Connect the loader's `gguf_handle` output to **LTX-2 Native GGUF Tensor Probe**.
