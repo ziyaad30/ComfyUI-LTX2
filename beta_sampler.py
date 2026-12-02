@@ -570,6 +570,28 @@ def _make_noise(video_template,audio_template,seed):
     an=torch.randn(tuple(a.shape),generator=g,device="cuda",dtype=torch.float32).to(a.dtype)
     return {**video_template,"samples":vn},{**audio_template,"samples":an}
 
+
+def _prepare_video_mask(video_template, samples):
+    raw_mask = video_template.get("noise_mask")
+    if raw_mask is None:
+        return None
+    if not isinstance(raw_mask, torch.Tensor):
+        raise TypeError("video_latent.noise_mask must be a tensor")
+    from comfy.utils import reshape_mask
+    mask = reshape_mask(raw_mask, samples.shape).to(device="cuda", dtype=torch.float32)
+    try:
+        mask = torch.broadcast_to(mask, samples.shape).contiguous()
+    except RuntimeError as exc:
+        raise ValueError(
+            f"video_latent.noise_mask shape {tuple(raw_mask.shape)} cannot cover "
+            f"video samples {tuple(samples.shape)}"
+        ) from exc
+    if not torch.isfinite(mask).all():
+        raise ValueError("video_latent.noise_mask contains NaN/Inf")
+    if bool((mask < 0).any()) or bool((mask > 1).any()):
+        raise ValueError("video_latent.noise_mask values must be in [0,1]")
+    return mask
+
 def _sigma_schedule(steps):
     base=(1.0,0.99375,0.9875,0.98125,0.975,0.909375,0.725,0.421875,0.0)
     steps=int(steps)
@@ -592,6 +614,8 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
     if not isinstance(mask,torch.Tensor) or mask.dtype!=torch.bool or tuple(mask.shape)!=tuple(context.shape[:2]): raise ValueError("Expected boolean attention_mask [B,T]")
     started=time.perf_counter()
     video,audio=_make_noise(video_template,audio_template,seed)
+    image_latent = video_template["samples"].to(device="cuda")
+    video_mask = _prepare_video_mask(video_template, image_latent)
     sigmas=_sigma_schedule(steps); handle=native_model.handle
     b=context.shape[0]
     if video["samples"].shape[0]!=b: raise ValueError("Latent and conditioning batch sizes differ")
@@ -630,7 +654,28 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
         working_set_trimmer.trim_count = 0
     try:
         for si,(sigma,sigma_next) in enumerate(zip(sigmas[:-1],sigmas[1:])):
-            modulation=_make_modulation(setup,b,nv,na,sigma)
+            model_vs = vs
+            video_timestep_values = None
+            if video_mask is not None:
+                preserve = 1.0 - video_mask
+                model_vs = vs.float() * video_mask + image_latent.float() * preserve
+                model_vt, _, _, _ = _patchify(model_vs, as_, causal_temporal_positioning)
+                video_hidden = setup.global_linear(
+                    "patchify_proj.weight",
+                    model_vt.to(device="cuda", dtype=torch.float32).contiguous(),
+                    128, VIDEO_DIM,
+                )
+                from comfy.ldm.lightricks.symmetric_patchifier import SymmetricPatchifier
+                mask_tokens, _ = SymmetricPatchifier(1, start_end=True).patchify(
+                    video_mask[:, :1].contiguous()
+                )
+                video_timestep_values = mask_tokens.squeeze(-1).to(
+                    device="cuda", dtype=torch.float32
+                ) * float(sigma)
+                del model_vt, mask_tokens
+            modulation=_make_modulation(
+                setup,b,nv,na,sigma,video_timestep_values=video_timestep_values
+            )
             vo,ao=video_hidden,audio_hidden
             for bi in range(48):
                 bw=GGUFBlockWeights(handle,bi)
@@ -650,25 +695,35 @@ def sample_beta(native_model,positive,video_template,audio_template,steps,frame_
             av=ap.unpatchify(atok,channels=8,freq=16)
             if tuple(vv.shape)!=tuple(vs.shape) or tuple(av.shape)!=tuple(as_.shape): raise RuntimeError(f"Velocity latent shape mismatch: {tuple(vv.shape)} / {tuple(av.shape)}")
             next_v=[];next_a=[]
-            for sample,vel,which in ((vs,vv,0),(as_,av,1)):
-                x0=(sample.float()-vel.float()*float(sigma)).to(sample.dtype)
-                deriv=(sample.float()-x0.float())/float(sigma)
-                updated=(sample.float()+deriv*(float(sigma_next)-float(sigma))).to(sample.dtype)
-                if not torch.isfinite(updated).all(): raise RuntimeError("Euler update produced NaN/Inf")
-                if which==0: next_v=updated
-                else: next_a=updated
+            video_x0 = model_vs.float() - vv.float() * float(sigma)
+            if video_mask is not None:
+                video_x0 = video_x0 * video_mask + image_latent.float() * (1.0 - video_mask)
+            video_deriv = (vs.float() - video_x0) / float(sigma)
+            next_v = (vs.float() + video_deriv * (float(sigma_next) - float(sigma))).to(vs.dtype)
+            audio_x0 = as_.float() - av.float() * float(sigma)
+            audio_deriv = (as_.float() - audio_x0) / float(sigma)
+            next_a = (as_.float() + audio_deriv * (float(sigma_next) - float(sigma))).to(as_.dtype)
+            if not torch.isfinite(next_v).all() or not torch.isfinite(next_a).all():
+                raise RuntimeError("Euler update produced NaN/Inf")
             vs,as_=next_v,next_a
             del modulation,vo,ao,final,vtok,atok,vv,av
             if si+1<len(sigmas)-1:
-                vt,at,_,_=_patchify(vs,as_,causal_temporal_positioning)
-                video_hidden=setup.global_linear("patchify_proj.weight",vt.to(device="cuda",dtype=torch.float32).contiguous(),128,VIDEO_DIM)
+                if video_mask is None:
+                    vt,at,_,_=_patchify(vs,as_,causal_temporal_positioning)
+                    video_hidden=setup.global_linear("patchify_proj.weight",vt.to(device="cuda",dtype=torch.float32).contiguous(),128,VIDEO_DIM)
+                    del vt
+                else:
+                    # The next iteration re-patchifies the masked model input.
+                    video_hidden = None
+                    del model_vs
+                _,at,_,_=_patchify(vs,as_,causal_temporal_positioning)
                 audio_hidden=setup.global_linear("audio_patchify_proj.weight",at.to(device="cuda",dtype=torch.float32).contiguous(),128,AUDIO_DIM)
-                del vt,at
+                del at
             torch.cuda.empty_cache()
     finally:
         del setup
         gc.collect(); torch.cuda.empty_cache()
     elapsed=time.perf_counter()-started
     trim_count = 0 if working_set_trimmer is None or working_set_trim_interval == 0 else working_set_trimmer.trim_count
-    log.info("[LTX-2 NATIVE BETA-PORT-03] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | elapsed=%.1fs | Windows mmap trim interval=%d blocks | trims=%d | explicit streamed AV", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), elapsed, working_set_trim_interval, trim_count)
+    log.info("[LTX-2 NATIVE BETA-PORT-04] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | I2V=%s | elapsed=%.1fs | Windows mmap trim interval=%d blocks | trims=%d | explicit streamed AV", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), video_mask is not None, elapsed, working_set_trim_interval, trim_count)
     return ({**video,"samples":vs},{**audio,"samples":as_})
