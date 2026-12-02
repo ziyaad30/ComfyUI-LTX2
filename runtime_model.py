@@ -1215,7 +1215,7 @@ class LTX2NativeBlockSwapEulerStep:
                 raise RuntimeError("Euler update produced non-finite latent values")
             elapsed = time.perf_counter() - started
             peak = torch.cuda.max_memory_allocated(device)
-            report = "\\n".join([
+            report = "\n".join([
                 "LTX-2 NATIVE | BLOCK-SWAP EULER STEP",
                 f"Input video latent: {tuple(video.shape)}",
                 f"Input audio latent: {tuple(audio.shape)}",
