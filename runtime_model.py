@@ -728,9 +728,9 @@ def create_comfy_model_patcher(native_model):
     load_device = comfy.model_management.get_torch_device()
     offload_device = comfy.model_management.unet_offload_device()
 
-    # Reuse ComfyUI's supported LTXAV model config and Flux-style model
-    # sampling (the same defaults used by ComfyUI's model_base.LTXAV).
-    # disable_unet_model_creation prevents a duplicate 19B module tree.
+    # Reuse ComfyUI's supported LTXAV model config without constructing a
+    # second diffusion model. FP16 conditioning/activations are essential on
+    # small cards such as the user's 4 GB Turing GPU.
     model_config = comfy.supported_models.LTXAV({
         "image_model": "ltxav",
         "disable_unet_model_creation": True,
@@ -738,19 +738,61 @@ def create_comfy_model_patcher(native_model):
     model = comfy.model_base.LTXAV(model_config, device=load_device)
     model.diffusion_model = native_model.model
     model.device = load_device
+    model.manual_cast_dtype = torch.float16
     model.current_patcher = None
     model.model_loaded_weight_memory = 0
     model.model_offload_buffer_memory = 0
-    model.model_lowvram = False
+    model.model_lowvram = True
     model.lowvram_patch_counter = 0
 
-    # Report the mmap file size to ComfyUI's memory manager. Actual matrix
-    # transfers remain controlled by the custom manual-cast Linear modules.
-    patcher = comfy.model_patcher.ModelPatcher(
+    class LTX2MmapModelPatcher(comfy.model_patcher.ModelPatcher):
+        """Comfy MODEL lifecycle without treating mmap parameters as resident weights."""
+
+        def partially_load(self, device_to, extra_memory=0, force_patch_weights=False):
+            self.model.device = device_to
+            self.model.current_patcher = self
+            self.model.model_lowvram = True
+            self.model.model_loaded_weight_memory = 0
+            self.model.model_offload_buffer_memory = 0
+            self.inject_model()
+            return 0
+
+        def partially_unload(self, device_to, memory_to_free=0, force_patch_weights=False):
+            return 0
+
+        def patch_model(self, device_to=None, lowvram_model_memory=0, load_weights=True, force_patch_weights=False):
+            self.model.device = device_to or self.load_device
+            self.model.current_patcher = self
+            self.model.model_lowvram = True
+            self.model.model_loaded_weight_memory = 0
+            self.model.model_offload_buffer_memory = 0
+            self.inject_model()
+            return self.model
+
+        def unpatch_model(self, device_to=None, unpatch_weights=True):
+            self.eject_model()
+            self.model.current_patcher = None
+            return None
+
+        # GGUF mmap views are read-only. They must never be pinned or mutated
+        # by ComfyUI's normal checkpoint offload path.
+        def pin_weight_to_device(self, key):
+            return None
+
+        def unpin_weight(self, key):
+            return None
+
+        def unpin_all_weights(self):
+            return None
+
+    # The model has effectively zero permanently resident CUDA weights.
+    # ComfyUI's own sampling memory estimate accounts for activations; the
+    # custom Linear stages one selected matrix at a time from mmap on demand.
+    patcher = LTX2MmapModelPatcher(
         model,
         load_device,
         offload_device,
-        size=int(native_model.handle.file_size),
+        size=1,
     )
     model.current_patcher = patcher
     return patcher
