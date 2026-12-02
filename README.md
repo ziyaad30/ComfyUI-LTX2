@@ -3,7 +3,7 @@
 A clean, independent ComfyUI custom-node package for the native LTX-2 19B
 GGUF loader and sampler work.
 
-## Current status: INIT-01
+## Current status: INIT-02A — zero-copy tensor access
 
 This first milestone registers two nodes:
 
@@ -12,11 +12,16 @@ This first milestone registers two nodes:
   48-block AV tensor signature.
 - **LTX-2 Native GGUF Inspector** — displays the compact header and quantization
   inventory.
+- The `LTX2_GGUF` handle now exposes `tensor_data(name)` and
+  `iter_tensor_data(names=None)`. These return the reader's original tensor
+  storage arrays directly, with no `tobytes()`, NumPy copy, dtype conversion,
+  or Torch materialisation.
 
-This is deliberately a loader foundation, not yet a ComfyUI MODEL output.
-It does not copy tensor payloads, allocate CUDA memory, or perform inference.
-The next milestone adds the native ComfyUI MODEL construction and our fused
-Q3_K/Q5_K Linear operation. Do not remove the existing B8 node pack until that
+This remains a loader foundation, not yet a ComfyUI MODEL output. The new
+accessors expose individual mmap-backed payload arrays only when requested;
+they do not copy tensor payloads, allocate CUDA memory, or perform inference.
+The next milestone is native ComfyUI MODEL construction and fused Q3_K/Q5_K
+Linear execution. Do not remove the existing B8 node pack until that
 MODEL loader and a one-step native forward have been validated.
 
 ## Install
