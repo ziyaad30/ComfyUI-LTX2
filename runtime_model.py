@@ -806,7 +806,7 @@ class LTX2NativeBlockSwapController:
         self.cpu_parameters = []
         self.cpu_buffers = []
         self.completed = 0
-        self.active_bytes = 0
+        self._active_bytes = 0
         self.peak_staged_bytes = 0
         self._active = False
 
