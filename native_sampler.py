@@ -43,6 +43,7 @@ class LTX2EulerLoop:
         self, model_wrap, sigmas, extra_args, callback, noise,
         latent_image=None, denoise_mask=None, disable_pbar=False,
     ):
+        import logging
         import torch
         import comfy.samplers
         import comfy.utils
@@ -149,7 +150,7 @@ class LTX2NativeKSampler:
             # Keep the negative socket for compatibility with existing graphs,
             # but distilled inference is positive-only (one model evaluation).
             guider.set_conds(positive, [])
-            logger = __import__("logging").getLogger(__name__)
+            logger = logging.getLogger(__name__)
             logger.info(
                 "LTX-2 distilled sampling: Euler, 8 steps, CFG=1.0, "
                 "positive-only; canonical fixed sigma schedule"
@@ -160,7 +161,7 @@ class LTX2NativeKSampler:
             effective_steps = int(sigmas.numel() - 1)
             effective_cfg = float(cfg)
             guider.set_conds(positive, negative)
-            logger = __import__("logging").getLogger(__name__)
+            logger = logging.getLogger(__name__)
             logger.info(
                 "LTX-2 native sampling: Euler, %d steps, CFG=%.3f, scheduler=%s",
                 effective_steps, effective_cfg, scheduler
