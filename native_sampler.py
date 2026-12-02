@@ -2,6 +2,33 @@
 from __future__ import annotations
 
 
+class LTX2BlockProgress:
+    """Report cumulative transformer-block work across all denoising steps."""
+
+    def __init__(self, model, total_steps, block_count=48):
+        import comfy.utils
+
+        self.total = int(total_steps) * int(block_count)
+        self.completed = 0
+        self.progress = comfy.utils.ProgressBar(self.total)
+        self.handles = [
+            block.register_forward_hook(self._after_block)
+            for block in model.transformer_blocks
+        ]
+
+    def _after_block(self, module, inputs, output):
+        self.completed += 1
+        # Keep the display bounded if CFG/memory splitting causes more than
+        # one full model evaluation per denoising step. The step bar remains
+        # the authoritative sampling-step indicator.
+        self.progress.update_absolute(min(self.completed, self.total), self.total)
+
+    def close(self):
+        for handle in self.handles:
+            handle.remove()
+        self.handles.clear()
+
+
 class LTX2EulerLoop:
     """Own Euler denoising loop; uses ComfyUI's native guider/conditioning APIs."""
 
@@ -118,16 +145,22 @@ class LTX2NativeKSampler:
         sigmas = sigmas.to(device=patcher.load_device, dtype=torch.float32)
 
         sampler = LTX2EulerLoop()
-        output = guider.sample(
-            noise,
-            latent_image,
-            sampler,
-            sigmas,
-            denoise_mask=latent.get("noise_mask"),
-            callback=None,
-            disable_pbar=False,
-            seed=int(seed),
-        )
+        # Two simultaneous progress indicators: the familiar denoising-step
+        # bar, plus cumulative transformer-block work (48 blocks per step).
+        block_progress = LTX2BlockProgress(native_model.model, int(steps), 48)
+        try:
+            output = guider.sample(
+                noise,
+                latent_image,
+                sampler,
+                sigmas,
+                denoise_mask=latent.get("noise_mask"),
+                callback=None,
+                disable_pbar=False,
+                seed=int(seed),
+            )
+        finally:
+            block_progress.close()
         output = output.to(
             device=comfy.model_management.intermediate_device(),
             dtype=comfy.model_management.intermediate_dtype(),
