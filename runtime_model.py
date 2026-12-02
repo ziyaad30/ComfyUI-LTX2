@@ -793,6 +793,152 @@ class LTX2NativeFullModelForwardProbe:
         return (report,)
 
 
+
+
+class LTX2NativeRealLatentForwardProbe:
+    """Run one full native LTXAV forward using user-supplied real latents and conditioning."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "native_model": ("LTX2_NATIVE_MODEL",),
+            "positive": ("CONDITIONING",),
+            "video_latent": ("LATENT",),
+            "audio_latent": ("LATENT",),
+            "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.1}),
+            "timestep": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.001}),
+        }}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native Real-Latent Forward Test"
+    DESCRIPTION = (
+        "Runs one complete native LTXAVModel forward with the connected real video/audio "
+        "latents and processed AV conditioning. No noise generation or denoising update."
+    )
+    OUTPUT_NODE = True
+
+    def run(self, native_model, positive, video_latent, audio_latent, frame_rate, timestep):
+        import time
+        import torch
+
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        if not torch.cuda.is_available():
+            raise RuntimeError("NATIVE-REAL-LATENT-01 requires CUDA; CPU fallback is disabled")
+        if len(native_model.model.transformer_blocks) != 48:
+            raise RuntimeError("Expected 48 native LTXAV transformer blocks")
+        if not isinstance(positive, (list, tuple)) or len(positive) != 1:
+            raise ValueError("Expected one processed positive CONDITIONING entry")
+        if not isinstance(video_latent, dict) or "samples" not in video_latent:
+            raise TypeError("video_latent must be a LATENT dictionary")
+        if not isinstance(audio_latent, dict) or "samples" not in audio_latent:
+            raise TypeError("audio_latent must be a LATENT dictionary")
+
+        context = positive[0][0]
+        metadata = positive[0][1] if len(positive[0]) > 1 else {}
+        attention_mask = metadata.get("attention_mask")
+        video = video_latent["samples"]
+        audio = audio_latent["samples"]
+        if not isinstance(context, torch.Tensor) or context.ndim != 3 or context.shape[-1] != 7680:
+            raise ValueError("Expected processed AV context [B,T,7680]")
+        if not isinstance(attention_mask, torch.Tensor) or attention_mask.dtype != torch.bool:
+            raise ValueError("Processed CONDITIONING must include a boolean attention_mask")
+        if tuple(attention_mask.shape) != tuple(context.shape[:2]):
+            raise ValueError("attention_mask shape must match processed AV context")
+        if not isinstance(video, torch.Tensor) or video.ndim != 5 or video.shape[1] != 128:
+            raise ValueError("Expected video latent [B,128,T,H,W]")
+        if not isinstance(audio, torch.Tensor) or audio.ndim != 4 or audio.shape[1] != 8 or audio.shape[-1] != 16:
+            raise ValueError("Expected audio latent [B,8,T,16]")
+        if video.shape[0] != audio.shape[0] or video.shape[0] != context.shape[0]:
+            raise ValueError("Video, audio and conditioning batch sizes must match")
+        if not torch.isfinite(video).all() or not torch.isfinite(audio).all() or not torch.isfinite(context).all():
+            raise ValueError("Inputs contain NaN/Inf")
+
+        device = torch.device("cuda")
+        free_before, total_vram = torch.cuda.mem_get_info(device)
+        reserve = 384 * 1024 * 1024
+        if free_before < reserve:
+            return {"ui": {"text": ["\\n".join([
+                "LTX-2 NATIVE | REAL-LATENT FORWARD TEST",
+                f"CUDA free before: {free_before / (1024 ** 2):.1f} MiB",
+                f"Safety reserve: {reserve / (1024 ** 2):.1f} MiB",
+                "Result: SKIPPED (insufficient CUDA headroom)",
+                "Test: NATIVE-REAL-LATENT-01",
+            ])]}, "result": ("SKIPPED",)}
+
+        model = native_model.model
+        video = video.to(device=device, dtype=torch.float32)
+        audio = audio.to(device=device, dtype=torch.float32)
+        context = context.to(device=device, dtype=torch.float32)
+        attention_mask = attention_mask.to(device=device)
+        video_timestep = torch.full((video.shape[0], 1), float(timestep), device=device, dtype=torch.float32)
+        audio_timestep = torch.full((audio.shape[0], 1), float(timestep), device=device, dtype=torch.float32)
+
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        allocated_before = torch.cuda.memory_allocated(device)
+        started = time.perf_counter()
+        output = None
+        try:
+            with torch.inference_mode():
+                output = model(
+                    [video, audio],
+                    (video_timestep, audio_timestep),
+                    context,
+                    attention_mask=attention_mask,
+                    frame_rate=float(frame_rate),
+                    transformer_options={},
+                )
+            torch.cuda.synchronize(device)
+            if not isinstance(output, (list, tuple)) or len(output) != 2:
+                raise RuntimeError("Native LTXAV forward did not return video/audio latents")
+            out_video, out_audio = output
+            if tuple(out_video.shape) != tuple(video.shape):
+                raise RuntimeError(f"Video output shape {tuple(out_video.shape)} != input {tuple(video.shape)}")
+            if tuple(out_audio.shape) != tuple(audio.shape):
+                raise RuntimeError(f"Audio output shape {tuple(out_audio.shape)} != input {tuple(audio.shape)}")
+            finite = bool(torch.isfinite(out_video).all().item() and torch.isfinite(out_audio).all().item())
+            if not finite:
+                raise RuntimeError("Native LTXAV forward returned NaN/Inf")
+            elapsed = time.perf_counter() - started
+            peak = torch.cuda.max_memory_allocated(device)
+            report = "\\n".join([
+                "LTX-2 NATIVE | REAL-LATENT FORWARD TEST",
+                f"Video latent: {tuple(video.shape)}",
+                f"Audio latent: {tuple(audio.shape)}",
+                f"Processed AV context: {tuple(context.shape)}",
+                f"Video tokens: {int(out_video.numel() // 4096)}",
+                f"Audio tokens: {int(out_audio.numel() // 2048)}",
+                f"Native blocks executed: {len(model.transformer_blocks)}/48",
+                f"Timestep: {float(timestep):.4f}",
+                f"Frame rate: {float(frame_rate):.2f}",
+                f"Video output: {tuple(out_video.shape)}",
+                f"Audio output: {tuple(out_audio.shape)}",
+                f"Outputs finite: {'YES' if finite else 'NO'}",
+                f"Forward time: {elapsed:.2f} s",
+                f"CUDA allocated before: {allocated_before / (1024 ** 2):.1f} MiB",
+                f"CUDA peak during forward: {peak / (1024 ** 2):.1f} MiB",
+                f"CUDA free before: {free_before / (1024 ** 2):.1f} MiB",
+                f"CUDA total: {total_vram / (1024 ** 2):.1f} MiB",
+                "Path: native LTXAVModel.forward; real latents, conditioning, RoPE and AdaLN",
+                "Denoising update: NO (single model forward only)",
+                "CPU inference fallback: NO",
+                "Pinned-memory staging: NO",
+                "Result: PASS",
+                "Test: NATIVE-REAL-LATENT-01",
+            ])
+        finally:
+            if output is not None:
+                del output
+            del video, audio, context, attention_mask, video_timestep, audio_timestep
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
+        return {"ui": {"text": [report]}, "result": (report,)}
+
+
 def create_comfy_model_patcher(native_model):
     """Wrap the bound native LTXAVModel in ComfyUI's real MODEL/ModelPatcher API.
 
