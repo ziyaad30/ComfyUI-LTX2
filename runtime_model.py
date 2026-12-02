@@ -1,0 +1,344 @@
+"""Mmap-backed LTXAV runtime model binding for Q3_K/Q5_K checkpoints."""
+from __future__ import annotations
+
+
+class LTX2NativeRuntime:
+    """Container retaining the bound native model and its source GGUF mmap."""
+
+
+def _make_operations(torch, comfy_ops):
+    class LTX2RuntimeLinear(comfy_ops.manual_cast.Linear):
+        def __init__(self, in_features, out_features, bias=True, device=None, dtype=None):
+            torch.nn.Module.__init__(self)
+            self.in_features = int(in_features)
+            self.out_features = int(out_features)
+            self.register_parameter("weight", None)
+            self.register_parameter("bias", None)
+            self.comfy_cast_weights = True
+            self.weight_function = []
+            self.bias_function = []
+            self._combined_linear = None
+            self._ltx2_quant_type = None
+            self._ltx2_tensor_name = None
+            self.weight_comfy_model_dtype = dtype
+            self.bias_comfy_model_dtype = dtype
+
+        def reset_parameters(self):
+            return None
+
+        def forward(self, input):
+            if input.device.type != "cuda":
+                raise RuntimeError("LTX-2 native runtime Linear requires CUDA; CPU inference is disabled")
+            if self.weight is None:
+                raise RuntimeError(f"Unbound LTX-2 Linear: {self._ltx2_tensor_name}")
+            if self._ltx2_quant_type is not None:
+                if self.weight_function or self.bias_function:
+                    raise RuntimeError("LoRA/weight patches on packed K-quant Linear are not supported yet")
+                with comfy_ops.CastBiasWeightContext(
+                    self, input, dtype=torch.uint8, bias_dtype=input.dtype, offloadable=True
+                ) as (packed, bias):
+                    if packed.device.type != "cuda" or packed.dtype != torch.uint8:
+                        raise RuntimeError("Packed K-quant weights were not cast to CUDA uint8")
+                    from .kquant_kernels import _fused_kquant_linear
+                    from .quant_linear import FORMATS
+                    quant_kind, block_bytes = FORMATS[self._ltx2_quant_type]
+                    x = input.reshape(-1, self.in_features).to(dtype=torch.float32).contiguous()
+                    output = torch.empty(
+                        (x.shape[0], self.out_features), device=input.device, dtype=torch.float32
+                    )
+                    _fused_kquant_linear(
+                        packed.contiguous(), x, output, self.out_features, self.in_features,
+                        self.in_features // 256, quant_kind, block_bytes
+                    )
+                    if bias is not None:
+                        output.add_(bias.to(dtype=torch.float32))
+                    return output.reshape(*input.shape[:-1], self.out_features).to(dtype=input.dtype)
+            with comfy_ops.CastBiasWeightContext(self, input, offloadable=True) as (weight, bias):
+                return torch.nn.functional.linear(input, weight, bias)
+
+    class LTX2RuntimeOps(comfy_ops.manual_cast):
+        Linear = LTX2RuntimeLinear
+
+    return LTX2RuntimeOps, LTX2RuntimeLinear
+
+
+def _module_and_leaf(model, dotted_name):
+    parts = dotted_name.split(".")
+    parent = model
+    for part in parts[:-1]:
+        parent = getattr(parent, part)
+    return parent, parts[-1]
+
+
+def _mapped_tensor(handle, name, target_shape, torch, np):
+    info = handle.tensor_info(name)
+    if info.ggml_type not in ("F32", "BF16"):
+        raise ValueError(f"{name}: expected dense F32/BF16 tensor, got {info.ggml_type}")
+    count = 1
+    for dim in target_shape:
+        count *= int(dim)
+    itemsize = 4 if info.ggml_type == "F32" else 2
+    if info.nbytes != count * itemsize:
+        raise ValueError(f"{name}: {info.nbytes} bytes do not match target shape {target_shape}")
+    if len(info.shape) == 2 and len(target_shape) == 2:
+        if info.shape not in (tuple(target_shape), tuple(reversed(target_shape))):
+            raise ValueError(f"{name}: GGUF shape {info.shape} incompatible with native {target_shape}")
+    elif info.shape != tuple(target_shape):
+        if count != int(__import__("math").prod(info.shape)):
+            raise ValueError(f"{name}: GGUF shape {info.shape} incompatible with native {target_shape}")
+    mapped = np.asarray(handle.tensor_data(name))
+    if not mapped.flags.c_contiguous:
+        raise RuntimeError(f"{name}: mmap tensor storage is not C-contiguous")
+    raw = mapped.view(np.uint8).reshape(-1)
+    if raw.nbytes != info.nbytes:
+        raise RuntimeError(f"{name}: mmap byte view size mismatch")
+    base = torch.from_numpy(raw)
+    value = base.view(torch.float32 if info.ggml_type == "F32" else torch.bfloat16)
+    return value.reshape(tuple(target_shape))
+
+
+def bind_native_model(handle, conditioning, *, model_dtype=None):
+    """Build real LTXAVModel and bind all checkpoint tensors as read-only mmap views."""
+    import warnings
+    import numpy as np
+    import torch
+    import comfy.ops
+    from .gguf_mmap import LTX2GGUFHandle
+    from .quant_linear import FORMATS
+    from comfy.ldm.lightricks.av_model import LTXAVModel
+
+    if not isinstance(handle, LTX2GGUFHandle):
+        raise TypeError("Input is not an LTX2_GGUF handle")
+    try:
+        conditioning_dim = int(conditioning[0][0].shape[-1])
+    except Exception as exc:
+        raise ValueError("Expected CONDITIONING tensor at conditioning[0][0]") from exc
+
+    dtype = torch.float32 if model_dtype is None else model_dtype
+    Ops, RuntimeLinear = _make_operations(torch, comfy.ops)
+    model = LTXAVModel(dtype=dtype, device=torch.device("meta"), operations=Ops)
+
+    caption_channels = int(getattr(model, "caption_channels", 3840))
+    bypass_dims = {caption_channels * 2, 6144}
+    if conditioning_dim not in bypass_dims:
+        raise ValueError(
+            f"Conditioning dimension {conditioning_dim} does not bypass the native embedding connectors; "
+            "this checkpoint has no connector weights."
+        )
+
+    # This conditioning is already connector-processed; removing the unused
+    # modules also removes their 58 intentionally absent meta parameters.
+    model.video_embeddings_connector = torch.nn.Identity()
+    model.audio_embeddings_connector = torch.nn.Identity()
+
+    linear_by_weight = {}
+    for module_name, module in model.named_modules():
+        if isinstance(module, RuntimeLinear):
+            name = f"{module_name}.weight" if module_name else "weight"
+            linear_by_weight[name] = module
+            module._ltx2_tensor_name = name
+
+    native_state = model.state_dict()
+    bound = []
+    type_counts = {"Q3_K": 0, "Q5_K": 0, "F32": 0, "BF16": 0}
+    quant_count = 0
+    zero_copy_count = 0
+    expected_names = set(handle.tensor_map)
+
+    # Tensor payload arrays remain backed by GGUFReader's read-only mmap.
+    # Parameter wrappers are metadata objects; they do not clone payloads.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+        for name, info in ((item.name, item) for item in handle.infos):
+            if name in linear_by_weight and info.ggml_type in ("Q3_K", "Q5_K"):
+                module = linear_by_weight[name]
+                in_features, out_features = int(module.in_features), int(module.out_features)
+                qtype, block_bytes = FORMATS[info.ggml_type]
+                if info.shape not in ((in_features, out_features), (out_features, in_features)):
+                    raise ValueError(f"{name}: GGUF shape {info.shape} incompatible with Linear {out_features}x{in_features}")
+                if in_features % 256:
+                    raise ValueError(f"{name}: K-quant input width {in_features} is not 256-aligned")
+                expected_bytes = out_features * (in_features // 256) * block_bytes
+                if info.nbytes != expected_bytes:
+                    raise ValueError(f"{name}: packed bytes {info.nbytes} != expected {expected_bytes}")
+                mapped = np.asarray(handle.tensor_data(name))
+                if not mapped.flags.c_contiguous:
+                    raise RuntimeError(f"{name}: mmap tensor storage is not C-contiguous")
+                raw = mapped.view(np.uint8).reshape(-1)
+                packed = torch.from_numpy(raw)
+                module.weight = torch.nn.Parameter(packed, requires_grad=False)
+                module._ltx2_quant_type = info.ggml_type
+                module._ltx2_tensor_name = name
+                quant_count += 1
+                zero_copy_count += 1
+                type_counts[info.ggml_type] += 1
+            else:
+                if name in linear_by_weight:
+                    module = linear_by_weight[name]
+                    target_shape = (module.out_features, module.in_features)
+                    parent, leaf = module, "weight"
+                elif name.endswith(".bias"):
+                    module_name = name[:-5]
+                    module = dict(model.named_modules()).get(module_name)
+                    if isinstance(module, RuntimeLinear):
+                        target_shape = (module.out_features,)
+                        parent, leaf = module, "bias"
+                    else:
+                        target = native_state.get(name)
+                        if target is None:
+                            raise KeyError(f"No native parameter for GGUF tensor {name}")
+                        target_shape = tuple(target.shape)
+                        parent, leaf = _module_and_leaf(model, name)
+                else:
+                    target = native_state.get(name)
+                    if target is None:
+                        raise KeyError(f"No native parameter/buffer for GGUF tensor {name}")
+                    target_shape = tuple(target.shape)
+                    parent, leaf = _module_and_leaf(model, name)
+
+                value = _mapped_tensor(handle, name, target_shape, torch, np)
+                if leaf in parent._buffers:
+                    parent._buffers[leaf] = value
+                else:
+                    setattr(parent, leaf, torch.nn.Parameter(value, requires_grad=False))
+                zero_copy_count += 1
+                type_counts[info.ggml_type] += 1
+            bound.append(name)
+
+    actual_state = model.state_dict()
+    actual_names = set(actual_state)
+    missing = sorted(expected_names - actual_names)
+    unexpected = sorted(actual_names - expected_names)
+    meta_params = [name for name, param in model.named_parameters() if param is not None and param.is_meta]
+    if missing or unexpected or meta_params:
+        raise RuntimeError(
+            "Runtime binding validation failed: "
+            f"missing={len(missing)}, unexpected={len(unexpected)}, meta_parameters={len(meta_params)}; "
+            f"missing_examples={missing[:5]}, meta_examples={meta_params[:5]}"
+        )
+    if len(bound) != handle.tensor_count or len(bound) != 3510:
+        raise RuntimeError(f"Bound tensor count {len(bound)} != GGUF tensor count {handle.tensor_count}")
+
+    model._ltx2_gguf_handle = handle
+    model._ltx2_conditioning_dim = conditioning_dim
+    model._ltx2_bound_tensor_count = len(bound)
+    model._ltx2_quantized_linear_count = quant_count
+    model._ltx2_runtime_linear_class = RuntimeLinear
+    report = "\n".join([
+        "LTX-2 NATIVE GGUF | RUNTIME WEIGHT BINDING",
+        f"GGUF tensors bound: {len(bound)}/{handle.tensor_count}",
+        f"Native transformer blocks: {len(model.transformer_blocks)}",
+        f"Native Linear modules: {len(linear_by_weight)}",
+        f"Conditioning feature dimension: {conditioning_dim}",
+        "Video/audio embedding connectors: bypassed (already-processed CONDITIONING)",
+        f"Packed K-quant Linear weights: {quant_count}",
+        f"Tensor types: {type_counts}",
+        f"Native state entries after binding: {len(actual_state)}",
+        f"Unbound GGUF tensors: {len(missing)}",
+        f"Unexpected native state entries: {len(unexpected)}",
+        f"Remaining meta parameters: {len(meta_params)}",
+        "GGUF payload copy: NO",
+        "Full checkpoint RAM copy: NO",
+        "CUDA weight allocation: NO",
+        "Inference executed: NO",
+        "Test: INIT-06C",
+    ])
+    return LTX2NativeRuntime(model, handle, report)
+
+
+class LTX2NativeRuntimeBinder:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"gguf_handle": ("LTX2_GGUF",), "conditioning": ("CONDITIONING",)}}
+
+    RETURN_TYPES = ("LTX2_NATIVE_MODEL", "STRING")
+    RETURN_NAMES = ("native_model", "report")
+    FUNCTION = "bind"
+    CATEGORY = "LTX-2 Native/Loaders"
+    TITLE = "LTX-2 Native GGUF Runtime Binder"
+    DESCRIPTION = "Binds all GGUF weights into ComfyUI's native LTXAV module tree as read-only mmap-backed CPU parameters. No payload copies or CUDA allocation."
+
+    def bind(self, gguf_handle, conditioning):
+        runtime = bind_native_model(gguf_handle, conditioning)
+        return (runtime, runtime.report)
+
+
+class LTX2NativeBoundLinearProbe:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "native_model": ("LTX2_NATIVE_MODEL",),
+            "projection": ([
+                "Q3_K | transformer_blocks.10.attn1.to_q.weight",
+                "Q5_K | transformer_blocks.0.attn1.to_q.weight",
+                "BF16 | adaln_single.emb.timestep_embedder.linear_1.weight",
+            ],),
+        }}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native GGUF Bound Linear Probe"
+
+    def run(self, native_model, projection):
+        import numpy as np
+        import torch
+        from .quant_linear import LTX2PackedKQuantLinear, LTX2DenseLinear
+
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        choices = {
+            "Q3_K | transformer_blocks.10.attn1.to_q.weight": "transformer_blocks.10.attn1.to_q.weight",
+            "Q5_K | transformer_blocks.0.attn1.to_q.weight": "transformer_blocks.0.attn1.to_q.weight",
+            "BF16 | adaln_single.emb.timestep_embedder.linear_1.weight": "adaln_single.emb.timestep_embedder.linear_1.weight",
+        }
+        name = choices[projection]
+        parent, leaf = _module_and_leaf(native_model.model, name)
+        module = parent
+        if not torch.cuda.is_available():
+            raise RuntimeError("Bound Linear probe requires CUDA; CPU fallback is disabled")
+        info = native_model.handle.tensor_info(name)
+        in_features = int(module.in_features)
+        idx = np.arange(in_features, dtype=np.float32)
+        values = np.stack([
+            np.sin(idx * np.float32(0.013 + i * 0.001))
+            + np.cos(idx * np.float32(0.007 + i * 0.0007))
+            for i in range(4)
+        ]).astype(np.float32)
+        x = torch.from_numpy(values).to("cuda")
+        torch.cuda.synchronize()
+        with torch.inference_mode():
+            actual = module(x).float()
+            if info.ggml_type in ("Q3_K", "Q5_K"):
+                reference_layer = LTX2PackedKQuantLinear.from_handle(native_model.handle, name)
+                bias = None if module.bias is None else module.bias.to(device="cuda", dtype=torch.float32)
+                expected = reference_layer(x, bias=bias)
+            else:
+                bias_name = name[:-6] + "bias" if module.bias is not None else None
+                reference_layer = LTX2DenseLinear.from_handle(native_model.handle, name, bias_name=bias_name)
+                expected = reference_layer(x)
+            torch.cuda.synchronize()
+            delta = (actual - expected).abs()
+            max_abs = float(delta.max().item())
+            passed = bool(torch.allclose(actual, expected, rtol=1e-4, atol=1e-4))
+        report = "\n".join([
+            "LTX-2 NATIVE GGUF | BOUND LINEAR PROBE",
+            f"Tensor: {name}",
+            f"Quantization: {info.ggml_type}",
+            f"Input shape: {tuple(x.shape)}",
+            f"Output shape: {tuple(actual.shape)}",
+            f"Maximum absolute difference: {max_abs:.9g}",
+            "Tolerance: rtol=1e-4, atol=1e-4",
+            f"Bound module vs independent loader: {'PASS' if passed else 'FAIL'}",
+            "Source weight: CPU mmap-backed parameter",
+            "Selected weight staged to CUDA for this forward: YES",
+            "Full checkpoint copied/dequantized: NO",
+            "Test: INIT-06C",
+        ])
+        del actual, expected, reference_layer, x
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        if not passed:
+            raise RuntimeError(report)
+        return (report,)
