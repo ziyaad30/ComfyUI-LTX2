@@ -4,33 +4,43 @@ from __future__ import annotations
 import logging
 
 
-def _prepare_distilled_noise(latent_image, seed, batch_index=None):
-    """Match BETA B8 exactly: one CUDA RNG, video noise first, audio second."""
+def _prepare_distilled_noise(video_template, audio_template, seed):
+    """Match BETA B8: separate LATENT dictionaries and one CUDA RNG."""
     import torch
-    import comfy.nested_tensor
 
-    if batch_index is not None:
+    templates = (
+        ("video_latent", video_template, 5, 128),
+        ("audio_latent", audio_template, 4, 8),
+    )
+    for label, template, rank, channels in templates:
+        if not isinstance(template, dict) or "samples" not in template:
+            raise TypeError(f"{label} must be a ComfyUI LATENT dictionary")
+        source = template["samples"]
+        if not isinstance(source, torch.Tensor) or source.ndim != rank:
+            raise ValueError(f"{label}.samples must be rank {rank}")
+        if source.shape[1] != channels:
+            raise ValueError(f"{label}.samples must have {channels} channels")
+        if not torch.isfinite(source).all():
+            raise ValueError(f"{label}.samples contains NaN or Inf")
+    video_source = video_template["samples"]
+    audio_source = audio_template["samples"]
+    if video_source.shape[0] != audio_source.shape[0]:
+        raise ValueError("Video and audio latent batch sizes must match")
+    if video_template.get("batch_index") is not None or audio_template.get("batch_index") is not None:
         raise ValueError("BETA-compatible distilled sampling does not support batch_index")
-    if not getattr(latent_image, "is_nested", False):
-        raise TypeError("Distilled LTX-2 requires a nested [video, audio] LATENT")
-    streams = latent_image.unbind()
-    if len(streams) != 2:
-        raise ValueError(
-            f"Distilled LTX-2 expects nested [video, audio] latents; got {len(streams)} streams"
-        )
 
     generator = torch.Generator(device="cuda")
     generator.manual_seed(int(seed))
-    noises = []
-    for source in streams:
-        noise = torch.randn(
-            tuple(source.shape),
-            generator=generator,
-            device="cuda",
-            dtype=torch.float32,
-        )
-        noises.append(noise.to(dtype=source.dtype))
-    return comfy.nested_tensor.NestedTensor(noises)
+    video_noise = torch.randn(
+        tuple(video_source.shape), generator=generator, device="cuda", dtype=torch.float32
+    ).to(dtype=video_source.dtype)
+    audio_noise = torch.randn(
+        tuple(audio_source.shape), generator=generator, device="cuda", dtype=torch.float32
+    ).to(dtype=audio_source.dtype)
+    return (
+        {**video_template, "samples": video_noise},
+        {**audio_template, "samples": audio_noise},
+    )
 
 DISTILLED_SIGMAS = (
     1.0, 0.99375, 0.9875, 0.98125, 0.975,
@@ -98,15 +108,16 @@ class LTX2NativeKSampler:
             "required": {
                 "native_model": ("LTX2_NATIVE_MODEL",),
                 "positive": ("CONDITIONING",),
-                "latent": ("LATENT",),
+                "video_latent": ("LATENT",),
+                "audio_latent": ("LATENT",),
                 "steps": ("INT", {"default": 8, "min": 1, "max": 50}),
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.1}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
             }
         }
 
-    RETURN_TYPES = ("LATENT",)
-    RETURN_NAMES = ("latent",)
+    RETURN_TYPES = ("LATENT", "LATENT")
+    RETURN_NAMES = ("video_latent", "audio_latent")
     FUNCTION = "sample"
     CATEGORY = "LTX-2 Native/Sampling"
     TITLE = "LTX-2 Native GGUF KSampler"
@@ -115,18 +126,17 @@ class LTX2NativeKSampler:
         "directly for raw velocity, then performs explicit velocity-to-X0 and Euler updates."
     )
 
-    def sample(self, native_model, positive, latent, steps, frame_rate, seed):
+    def sample(self, native_model, positive, video_latent, audio_latent, steps, frame_rate, seed):
         import logging
         import torch
-        import comfy.nested_tensor
         from .runtime_model import LTX2NativeRuntime, create_comfy_model_patcher
 
         if not isinstance(native_model, LTX2NativeRuntime):
             raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
         if not torch.cuda.is_available():
             raise RuntimeError("LTX-2 Native KSampler requires CUDA; CPU fallback is disabled")
-        if not isinstance(latent, dict) or "samples" not in latent:
-            raise TypeError("LATENT input must contain a 'samples' tensor")
+        if not isinstance(video_latent, dict) or not isinstance(audio_latent, dict):
+            raise TypeError("Video and audio inputs must be separate ComfyUI LATENT dictionaries")
         if not isinstance(positive, (list, tuple)) or len(positive) != 1:
             raise ValueError("BETA-compatible sampling requires one positive CONDITIONING entry")
 
@@ -140,14 +150,8 @@ class LTX2NativeKSampler:
         if attention_mask.dtype != torch.bool or tuple(attention_mask.shape) != tuple(context.shape[:2]):
             raise ValueError("Attention mask must be boolean and match the context batch/token dimensions")
 
-        latent_image = latent["samples"]
-        noise = _prepare_distilled_noise(latent_image, int(seed), latent.get("batch_index"))
-        samples = list(noise.unbind())
-        latent_streams = list(latent_image.unbind())
-        if len(samples) != 2 or len(latent_streams) != 2:
-            raise ValueError("Expected exactly [video, audio] latent streams")
-        if any(tuple(a.shape) != tuple(b.shape) for a, b in zip(samples, latent_streams)):
-            raise ValueError("Generated AV noise shapes do not match the latent templates")
+        noise_video, noise_audio = _prepare_distilled_noise(video_latent, audio_latent, int(seed))
+        samples = [noise_video["samples"], noise_audio["samples"]]
 
         # BETA B8 uses the latent inputs only as shape/dtype templates. It starts
         # from pure seeded noise: no Comfy noise_scaling and no latent addition.
@@ -226,7 +230,6 @@ class LTX2NativeKSampler:
             block_progress.close()
             patcher.unpatch_model(device_to=patcher.offload_device)
 
-        output = comfy.nested_tensor.NestedTensor(samples)
-        result = dict(latent)
-        result["samples"] = output
-        return (result,)
+        video_result = {**video_latent, "samples": samples[0]}
+        audio_result = {**audio_latent, "samples": samples[1]}
+        return (video_result, audio_result)
