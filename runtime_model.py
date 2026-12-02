@@ -373,6 +373,7 @@ class LTX2NativeFullStackProbe:
     def run(self, native_model):
         import time
         import torch
+        import comfy.utils
 
         if not isinstance(native_model, LTX2NativeRuntime):
             raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
@@ -429,14 +430,16 @@ class LTX2NativeFullStackProbe:
         torch.cuda.reset_peak_memory_stats(device)
         before = torch.cuda.memory_allocated(device)
         started = time.perf_counter()
+        progress = comfy.utils.ProgressBar(len(blocks))
         try:
             with torch.inference_mode():
                 for index, block in enumerate(blocks):
                     vx, ax = block((vx, ax), **args)
+                    torch.cuda.synchronize()
+                    progress.update_absolute(index + 1, len(blocks))
                     if (index + 1) % 8 == 0:
-                        torch.cuda.synchronize()
                         if not bool(torch.isfinite(vx).all().item() and torch.isfinite(ax).all().item()):
-                            raise RuntimeError(f"Non-finite output after transformer block {index}")
+                            raise RuntimeError(f"Non-finite output after transformer block {index + 1}")
             torch.cuda.synchronize()
             finite = bool(torch.isfinite(vx).all().item() and torch.isfinite(ax).all().item())
             if tuple(vx.shape) != (batch, tokens, 4096):
