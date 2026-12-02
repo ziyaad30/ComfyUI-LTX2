@@ -152,7 +152,7 @@ class LTX2NativeKSampler:
         # BETA B8 uses the latent inputs only as shape/dtype templates. It starts
         # from pure seeded noise: no Comfy noise_scaling and no latent addition.
         context = context.to(device="cuda", dtype=torch.float32)
-        attention_mask = attention_mask.to(device="cuda")
+        # ComfyUI LTXAV _prepare_attention_mask computes (mask - 1), so\n        # preserve the 0/1 mask values but pass it as a floating-point tensor.\n        attention_mask = attention_mask.to(device="cuda", dtype=torch.float32)
         patcher = create_comfy_model_patcher(native_model)
         patcher.model.manual_cast_dtype = torch.float32
         sigmas = _distilled_sigma_schedule(int(steps))
