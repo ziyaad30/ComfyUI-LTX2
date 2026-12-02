@@ -149,3 +149,33 @@ weight and bias Parameters on the meta device. This avoids ComfyUI's AIMDO
 lazy-loading optimization, which may intentionally leave Linear weight/bias
 unset during model construction and therefore omit them from `state_dict()`.
 The audit still allocates no parameter storage and reads no GGUF payloads.
+
+### INIT-04D — complete GGUF-to-native parameter coverage
+
+Validated on the user's `ltx-2-19b-distilled-Q3_K_S.gguf` checkpoint
+against the installed ComfyUI `LTXAVModel`:
+
+- GGUF tensors: 3,510
+- Native state entries: 3,568
+- Exact-name GGUF matches: 3,510
+- Unmatched GGUF entries: 0
+- Native-only entries: 58, all under
+  `audio_embeddings_connector` and `video_embeddings_connector`
+- Exact tensor shapes: 2,916
+- Reversed 2D GGUF/native matrix shapes: 594
+- Genuine matched shape incompatibilities: 0
+- Native transformer blocks: 48; block 0 contains 72 entries on both sides
+
+This establishes complete name coverage for the checkpoint against the
+instantiated native LTXAV state dictionary. It does **not** mean the 58
+native-only connector parameters can be omitted from every workflow: the
+connectors are used when native LTXAV preprocesses unprocessed text
+embeddings. The conditioning path must be audited to determine whether the
+workflow supplies already-processed context and bypasses those connectors.
+
+The 594 reversed 2D shapes are recognized layout differences only. No
+transposition, tensor payload read, weight conversion, or allocation occurred.
+A runtime loader must implement the correct GGUF-to-native matrix orientation
+without materializing full dequantized copies. This audit is metadata-only and
+does not yet validate weight loading, quantized Linear execution, or inference.
+
