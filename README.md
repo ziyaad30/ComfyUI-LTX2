@@ -3,7 +3,7 @@
 A clean, independent ComfyUI custom-node package for the native LTX-2 19B
 GGUF loader and sampler work.
 
-## Current status: INIT-03A — native LTXAV key-layout audit
+## Current status: INIT-04A — meta-only native LTXAV state-dict audit
 
 This first milestone registers two nodes:
 
@@ -39,6 +39,23 @@ and every listed global tensor should report `PASS`. This is a name-layout
 compatibility check against ComfyUI's LTXAV module structure, not proof of
 complete state-dict compatibility or a successful model forward.
 
+
+
+## INIT-04A — meta-only native LTXAV state-dict audit
+
+After INIT-03A and INIT-03B pass, connect the loader to **LTX-2 Native GGUF
+Meta Shape Audit**. This diagnostic constructs ComfyUI's actual
+`LTXAVModel` module tree on PyTorch's `meta` device, then compares every
+state-dict name and shape against the GGUF tensor directory. It reports missing
+entries, unexpected GGUF entries, and shape mismatches with limited examples.
+
+The model skeleton contains metadata-only tensors: no parameter storage is
+allocated in system RAM or VRAM, no GGUF payload is read, and no CUDA allocation
+or CPU inference fallback is attempted. This is the first complete
+state-dictionary comparison, but it is still not a weight load or model forward.
+A PASS means the complete GGUF directory matches the installed ComfyUI
+`LTXAVModel` names and shapes under the constructor's current default
+configuration; it does not yet validate quantized execution or sampling.
 
 ## INIT-03B — transformer block shape consistency
 
