@@ -920,6 +920,191 @@ class LTX2NativeBlockSwapProbe:
 
 
 
+class LTX2NativeSingleBlockForwardProbe:
+    """Execute one real AV transformer block with tiny CUDA-only synthetic inputs."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "native_model": ("LTX2_NATIVE_MODEL",),
+            "block_index": ("INT", {"default": 0, "min": 0, "max": 47}),
+        }}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("report",)
+    FUNCTION = "run"
+    CATEGORY = "LTX-2 Native/Diagnostics"
+    TITLE = "LTX-2 Native Single-Block Forward Test"
+    DESCRIPTION = (
+        "Runs one real BasicAVTransformerBlock using mmap-bound GGUF weights "
+        "and tiny synthetic video/audio tensors. CUDA only; no full sampler."
+    )
+    OUTPUT_NODE = True
+
+    def run(self, native_model, block_index):
+        import ctypes
+        import os
+        import time
+        import torch
+        from .runtime_model import LTX2NativeRuntime
+
+        if not isinstance(native_model, LTX2NativeRuntime):
+            raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
+        if not torch.cuda.is_available():
+            raise RuntimeError("Single-block test requires CUDA; CPU fallback is disabled")
+
+        model = native_model.model
+        blocks = model.transformer_blocks
+        index = int(block_index)
+        if index < 0 or index >= len(blocks):
+            raise ValueError(f"Block index {index} is outside 0..{len(blocks)-1}")
+
+        device = torch.device("cuda")
+        free_before, total_vram = torch.cuda.mem_get_info(device)
+        reserve = 768 * 1024 * 1024
+        if free_before < reserve:
+            return (("\\n".join([
+                "LTX-2 NATIVE | SINGLE-BLOCK FORWARD TEST",
+                f"Block: {index}/{len(blocks)-1}",
+                f"CUDA free before test: {free_before / (1024 ** 2):.1f} MiB",
+                f"Safety reserve: {reserve / (1024 ** 2):.1f} MiB",
+                "Result: SKIPPED (insufficient CUDA headroom)",
+                "CPU inference fallback: NO",
+            ]),),)
+
+        def process_memory():
+            if os.name == "nt":
+                class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                    _fields_ = [
+                        ("cb", ctypes.c_ulong),
+                        ("PageFaultCount", ctypes.c_ulong),
+                        ("PeakWorkingSetSize", ctypes.c_size_t),
+                        ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t),
+                        ("PeakPagefileUsage", ctypes.c_size_t),
+                    ]
+                counters = PROCESS_MEMORY_COUNTERS()
+                counters.cb = ctypes.sizeof(counters)
+                psapi = ctypes.WinDLL("psapi", use_last_error=True)
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                ok = psapi.GetProcessMemoryInfo(
+                    kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+                )
+                if ok:
+                    return (
+                        int(counters.WorkingSetSize),
+                        int(counters.PeakWorkingSetSize),
+                        int(counters.PagefileUsage),
+                    )
+            try:
+                import psutil
+                info = psutil.Process().memory_info()
+                return (int(info.rss), int(info.peak_wset), int(info.vms))
+            except Exception:
+                return (0, 0, 0)
+
+        ram_before = process_memory()
+        block = blocks[index]
+        dtype = torch.float32
+        batch, tokens, context_tokens = 1, 2, 2
+
+        def signal(shape, scale=0.01):
+            count = 1
+            for dim in shape:
+                count *= int(dim)
+            values = torch.arange(count, device=device, dtype=dtype)
+            return (torch.sin(values * 0.017) * scale).reshape(shape)
+
+        vx = signal((batch, tokens, 4096))
+        ax = signal((batch, tokens, 2048))
+        v_context = signal((batch, context_tokens, 4096))
+        a_context = signal((batch, context_tokens, 2048))
+        v_timestep = torch.zeros((batch, tokens, 6 * 4096), device=device, dtype=dtype)
+        a_timestep = torch.zeros((batch, tokens, 6 * 2048), device=device, dtype=dtype)
+        v_cross_scale = torch.zeros((batch, tokens, 4 * 4096), device=device, dtype=dtype)
+        a_cross_scale = torch.zeros((batch, tokens, 4 * 2048), device=device, dtype=dtype)
+        v_cross_gate = torch.zeros((batch, tokens, 4096), device=device, dtype=dtype)
+        a_cross_gate = torch.zeros((batch, tokens, 2048), device=device, dtype=dtype)
+        transformer_options = {}
+
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        cuda_before = torch.cuda.memory_allocated(device)
+        started = time.perf_counter()
+        try:
+            with torch.inference_mode():
+                output = block(
+                    (vx, ax),
+                    v_context=v_context,
+                    a_context=a_context,
+                    attention_mask=None,
+                    v_timestep=v_timestep,
+                    a_timestep=a_timestep,
+                    v_pe=None,
+                    a_pe=None,
+                    v_cross_pe=None,
+                    a_cross_pe=None,
+                    v_cross_scale_shift_timestep=v_cross_scale,
+                    a_cross_scale_shift_timestep=a_cross_scale,
+                    v_cross_gate_timestep=v_cross_gate,
+                    a_cross_gate_timestep=a_cross_gate,
+                    transformer_options=transformer_options,
+                    self_attention_mask=None,
+                    v_prompt_timestep=None,
+                    a_prompt_timestep=None,
+                )
+            torch.cuda.synchronize(device)
+            elapsed = time.perf_counter() - started
+            cuda_after = torch.cuda.memory_allocated(device)
+            cuda_peak = torch.cuda.max_memory_allocated(device)
+            ram_after = process_memory()
+            if not isinstance(output, (tuple, list)) or len(output) != 2:
+                raise RuntimeError("Block returned an unexpected video/audio output")
+            video_out, audio_out = output
+            finite = bool(torch.isfinite(video_out).all() and torch.isfinite(audio_out).all())
+            report = "\\n".join([
+                "LTX-2 NATIVE | SINGLE-BLOCK FORWARD TEST",
+                f"Block: {index}/{len(blocks)-1}",
+                f"Video output: {tuple(video_out.shape)}",
+                f"Audio output: {tuple(audio_out.shape)}",
+                f"Output finite: {'YES' if finite else 'NO'}",
+                f"Forward time: {elapsed:.3f} s",
+                f"CUDA allocation increase: {(cuda_after-cuda_before)/(1024**2):.1f} MiB",
+                f"CUDA peak increase: {(cuda_peak-cuda_before)/(1024**2):.1f} MiB",
+                f"CUDA free before: {free_before/(1024**2):.1f} MiB",
+                f"CUDA total: {total_vram/(1024**2):.1f} MiB",
+                f"Process RAM before: {ram_before[0]/(1024**3):.2f} GiB",
+                f"Process RAM after: {ram_after[0]/(1024**3):.2f} GiB",
+                f"Process peak working set: {ram_after[1]/(1024**3):.2f} GiB",
+                f"Process pagefile usage: {ram_after[2]/(1024**3):.2f} GiB",
+                "GGUF source weights: mmap-backed; not modified",
+                "Block forward executed: YES",
+                "Full 48-block sampler executed: NO",
+                "CPU inference fallback: NO",
+                "Pinned-memory staging: NO",
+                f"Result: {'PASS' if finite else 'FAIL (non-finite output)'}",
+                "Test: NATIVE-SINGLE-BLOCK-01",
+            ])
+        finally:
+            del output, vx, ax, v_context, a_context
+            del v_timestep, a_timestep, v_cross_scale, a_cross_scale
+            del v_cross_gate, a_cross_gate
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
+
+        log.info(
+            "[LTX-2 NATIVE SINGLE-BLOCK-01] block=%d elapsed=%.4f ram_before=%d ram_after=%d",
+            index, elapsed, ram_before[0], ram_after[0],
+        )
+        if not finite:
+            raise RuntimeError(report)
+        return {"ui": {"text": [report]}, "result": (report,)}
+
+
 NODE_CLASS_MAPPINGS = {
     "LTX2GemmaGGUFLoader": LTX2GemmaGGUFLoader,
     "LTX2GemmaPromptFeatures": LTX2GemmaPromptFeatures,
@@ -930,6 +1115,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2NativeModelPatcherAdapter": LTX2NativeModelPatcherAdapter,
     "LTX2NativeKSampler": LTX2NativeKSampler,
     "LTX2NativeBlockSwapProbe": LTX2NativeBlockSwapProbe,
+    "LTX2NativeSingleBlockForwardProbe": LTX2NativeSingleBlockForwardProbe,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -942,4 +1128,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeModelPatcherAdapter": "LTX-2 Native GGUF ModelPatcher Adapter",
     "LTX2NativeKSampler": "LTX-2 Native GGUF KSampler",
     "LTX2NativeBlockSwapProbe": "LTX-2 Native Block Swap Test",
+    "LTX2NativeSingleBlockForwardProbe": "LTX-2 Native Single-Block Forward Test",
 }
