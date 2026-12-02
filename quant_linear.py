@@ -99,13 +99,19 @@ class LTX2DenseLinear:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
             mapped_tensor = torch.from_numpy(values)
+        target_device = torch.device(device)
         if kind == 30:
             weight = mapped_tensor.view(torch.bfloat16)
-            if str(device).startswith("cuda") and torch.cuda.get_device_capability(torch.device(device))[0] < 8:
-                weight = weight.to(dtype=torch.float16)
+            if target_device.type == "cuda" and torch.cuda.get_device_capability(target_device)[0] < 8:
+                # Convert during the host-to-device transfer; never allocate a
+                # second full-size FP16 matrix in system RAM.
+                weight = weight.reshape(out_features, in_features).to(
+                    device=target_device, dtype=torch.float16
+                )
+            else:
+                weight = weight.reshape(out_features, in_features).to(device=target_device)
         else:
-            weight = mapped_tensor
-        weight = weight.reshape(out_features, in_features).to(device=torch.device(device))
+            weight = mapped_tensor.reshape(out_features, in_features).to(device=target_device)
         bias = None
         bias_info = None
         if bias_name is not None:
