@@ -88,7 +88,28 @@ class LTX2GGUFHandle:
     def _require(self, name: str, shape=None):
         item = self.tensor_map.get(name)
         if item is None:
-            raise ValueError(f"Required LTX-2 tensor is missing: {name}")
+            # GGUF exporters do not always preserve the original ComfyUI /
+            # Diffusers parameter names. Report a compact set of real names
+            # from this checkpoint so the mapping can be corrected safely.
+            tokens = [part.lower() for part in name.replace(".", "_").split("_") if part]
+            scored = []
+            for candidate in self.tensor_map:
+                lower = candidate.lower()
+                score = sum(token in lower for token in tokens)
+                if score:
+                    scored.append((score, candidate))
+            scored.sort(key=lambda pair: (-pair[0], pair[1]))
+            suggestions = [candidate for _, candidate in scored[:24]]
+            if not suggestions:
+                suggestions = list(self.tensor_map)[:24]
+            details = "\\n".join(f"  - {candidate}" for candidate in suggestions)
+            raise ValueError(
+                f"Required LTX-2 tensor is missing: {name}\\n"
+                f"GGUF architecture: {self.architecture or '<absent>'} | "
+                f"tensor count: {self.tensor_count}\\n"
+                "Closest tensor names found in this checkpoint:\\n"
+                f"{details}"
+            )
         info = item[1]
         if shape is not None and info.shape != tuple(shape):
             raise ValueError(
