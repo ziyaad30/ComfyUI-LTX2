@@ -416,11 +416,13 @@ class LTX2NativeFullStackProbe:
     RETURN_NAMES = ("report",)
     FUNCTION = "run"
     CATEGORY = "LTX-2 Native/Diagnostics"
-    TITLE = "LTX-2 Native GGUF 48-Block Stack Probe"
+    TITLE = "LTX-2 Native 48-Block Stack Test"
     DESCRIPTION = (
-        "Runs all 48 real ComfyUI BasicAVTransformerBlocks sequentially using "
-        "mmap-bound GGUF weights. Tiny CUDA-only synthetic inputs; no CPU fallback."
+        "Runs all 48 real ComfyUI BasicAVTransformerBlocks sequentially. "
+        "Each mmap-backed Linear weight is staged only for its forward. "
+        "Tiny CUDA-only synthetic inputs; no CPU fallback."
     )
+    OUTPUT_NODE = True
 
     def run(self, native_model):
         import time
@@ -430,13 +432,35 @@ class LTX2NativeFullStackProbe:
         if not isinstance(native_model, LTX2NativeRuntime):
             raise TypeError("Input is not an LTX2_NATIVE_MODEL runtime")
         if not torch.cuda.is_available():
-            raise RuntimeError("INIT-08 requires CUDA; CPU fallback is disabled")
+            raise RuntimeError("NATIVE-48-BLOCK-01 requires CUDA; CPU fallback is disabled")
 
         model = native_model.model
         blocks = model.transformer_blocks
         if len(blocks) != 48:
             raise RuntimeError(f"Expected 48 native transformer blocks, got {len(blocks)}")
+
         device = torch.device("cuda")
+        free_before, total_vram = torch.cuda.mem_get_info(device)
+        reserve = 512 * 1024 * 1024
+        if free_before < reserve:
+            return {"ui": {"text": ["\\n".join([
+                "LTX-2 NATIVE | 48-BLOCK STACK TEST",
+                f"CUDA free before: {free_before / (1024 ** 2):.1f} MiB",
+                f"Safety reserve: {reserve / (1024 ** 2):.1f} MiB",
+                "Result: SKIPPED (insufficient CUDA headroom)",
+                "CPU inference fallback: NO",
+                "Test: NATIVE-48-BLOCK-01",
+            ])]}, "result": ("SKIPPED",)}
+
+        def process_memory():
+            try:
+                import psutil
+                info = psutil.Process().memory_info()
+                return int(info.rss), int(getattr(info, "peak_wset", info.rss)), int(info.vms)
+            except Exception:
+                return 0, 0, 0
+
+        ram_before = process_memory()
         dtype = torch.float32
         batch, tokens, context_tokens = 1, 2, 2
 
@@ -478,21 +502,26 @@ class LTX2NativeFullStackProbe:
             "a_prompt_timestep": None,
         }
 
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
-        before = torch.cuda.memory_allocated(device)
+        cuda_before = torch.cuda.memory_allocated(device)
         started = time.perf_counter()
         progress = comfy.utils.ProgressBar(len(blocks))
+        completed = 0
+        finite = False
+        report = ""
         try:
             with torch.inference_mode():
                 for index, block in enumerate(blocks):
                     vx, ax = block((vx, ax), **args)
-                    torch.cuda.synchronize()
-                    progress.update_absolute(index + 1, len(blocks))
-                    if (index + 1) % 8 == 0:
+                    torch.cuda.synchronize(device)
+                    completed = index + 1
+                    progress.update_absolute(completed, len(blocks))
+                    if completed % 8 == 0:
                         if not bool(torch.isfinite(vx).all().item() and torch.isfinite(ax).all().item()):
-                            raise RuntimeError(f"Non-finite output after transformer block {index + 1}")
-            torch.cuda.synchronize()
+                            raise RuntimeError(f"Non-finite AV output after block {completed}")
+
+            torch.cuda.synchronize(device)
             finite = bool(torch.isfinite(vx).all().item() and torch.isfinite(ax).all().item())
             if tuple(vx.shape) != (batch, tokens, 4096):
                 raise RuntimeError(f"Unexpected final video shape: {tuple(vx.shape)}")
@@ -500,32 +529,42 @@ class LTX2NativeFullStackProbe:
                 raise RuntimeError(f"Unexpected final audio shape: {tuple(ax.shape)}")
             if not finite:
                 raise RuntimeError("48-block stack returned NaN or Inf values")
-            peak = torch.cuda.max_memory_allocated(device)
+
             elapsed = time.perf_counter() - started
+            cuda_peak = torch.cuda.max_memory_allocated(device)
+            ram_after = process_memory()
             report = "\\n".join([
-                "LTX-2 NATIVE GGUF | FULL 48-BLOCK STACK FORWARD",
-                "Native execution: all 48 ComfyUI BasicAVTransformerBlocks, sequential order",
-                "Executed paths per block: video/audio self-attention, text cross-attention, bidirectional AV cross-attention, video/audio FFN",
-                f"Blocks executed: {len(blocks)}/48",
-                f"Video final shape: {tuple(vx.shape)}",
-                f"Audio final shape: {tuple(ax.shape)}",
-                f"Context tokens: {context_tokens}",
-                "RoPE/positional embeddings: omitted; synthetic zero timestep modulation",
-                f"Outputs finite: {finite}",
+                "LTX-2 NATIVE | 48-BLOCK STACK TEST",
+                f"Blocks executed: {completed}/48",
+                f"Video output: {tuple(vx.shape)}",
+                f"Audio output: {tuple(ax.shape)}",
+                f"Outputs finite: {'YES' if finite else 'NO'}",
                 f"Forward time: {elapsed:.2f} s",
-                f"CUDA allocated before: {before / (1024 ** 2):.1f} MiB",
-                f"CUDA peak allocated: {peak / (1024 ** 2):.1f} MiB",
-                "GGUF source weights: CPU mmap-backed; selected Linear weights staged per forward",
-                "Full checkpoint copied/dequantized: NO",
+                f"CUDA allocation increase: {(torch.cuda.memory_allocated(device) - cuda_before) / (1024 ** 2):.1f} MiB",
+                f"CUDA peak increase: {(cuda_peak - cuda_before) / (1024 ** 2):.1f} MiB",
+                f"CUDA free before: {free_before / (1024 ** 2):.1f} MiB",
+                f"CUDA total: {total_vram / (1024 ** 2):.1f} MiB",
+                f"Process RAM before: {ram_before[0] / (1024 ** 3):.2f} GiB",
+                f"Process RAM after: {ram_after[0] / (1024 ** 3):.2f} GiB",
+                f"Process peak working set: {ram_after[1] / (1024 ** 3):.2f} GiB",
+                f"Process pagefile usage: {ram_after[2] / (1024 ** 3):.2f} GiB",
+                "Execution: all 48 AV blocks in order; video/audio outputs passed between blocks",
+                "GGUF weights: read-only CPU mmap; each selected Linear weight staged for its forward",
+                "Whole block/model copied to CUDA: NO",
                 "CPU inference fallback: NO",
-                "Test: INIT-08",
+                "Pinned-memory staging: NO",
+                "RoPE/positional embeddings: omitted; synthetic zero timestep modulation",
+                "Full sampler/denoising loop: NO",
+                "Result: PASS",
+                "Test: NATIVE-48-BLOCK-01",
             ])
         finally:
             del vx, ax, v_context, a_context, v_timestep, a_timestep
             del v_cross_scale, a_cross_scale, v_cross_gate, a_cross_gate, args
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(device)
             torch.cuda.empty_cache()
-        return (report,)
+
+        return {"ui": {"text": [report]}, "result": (report,)}
 
 
 class LTX2NativeTransformerBlockProbe:
