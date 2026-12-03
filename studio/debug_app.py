@@ -447,7 +447,7 @@ def i2v_conditioning_test():
         del state
         with torch.inference_mode():
             comfy_encoded = comfy_vae.encode(pixels[..., :3]).detach().to(device="cpu", dtype=torch.float32)
-        comfy_vae.close()
+        del comfy_vae
         comfy_vae = None
         gc.collect()
         comfy.model_management.unload_all_models()
@@ -513,11 +513,6 @@ def i2v_conditioning_test():
         return jsonify({"test_id": "LTX2-I2V-REFERENCE-CONDITIONING-003", "result": "ERROR",
                         "error": f"{type(exc).__name__}: {exc}"}), 500
     finally:
-        if comfy_vae is not None:
-            try:
-                comfy_vae.close()
-            except Exception:
-                pass
         if standalone_vae is not None:
             try:
                 standalone_vae.close()
