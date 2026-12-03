@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LTX-2 Studio</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-mark">L</div>
+      <div>
+        <div class="brand-title">LTX-2 Studio</div>
+        <div class="brand-subtitle">LOCAL VIDEO GENERATION</div>
+      </div>
+      <div class="topbar-spacer"></div>
+      <div id="engine-status" class="status-pill status-idle">Checking engine</div>
+    </header>
+
+    <main class="workspace">
+      <section class="panel generation-panel">
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow">CREATE</div>
+            <h1>Generate video</h1>
+          </div>
+          <span class="section-icon">✦</span>
+        </div>
+
+        <label for="prompt">Prompt</label>
+        <textarea id="prompt" rows="5" placeholder="Describe the video you want to create..."></textarea>
+
+        <div class="settings-grid">
+          <div class="field">
+            <label for="steps">Sampling steps</label>
+            <input id="steps" type="number" min="1" max="50" value="4">
+          </div>
+          <div class="field">
+            <label for="fps">Frame rate</label>
+            <input id="fps" type="number" min="1" max="120" step="0.1" value="24">
+          </div>
+          <div class="field">
+            <label for="width">Width</label>
+            <input id="width" type="number" min="64" step="32" value="768">
+          </div>
+          <div class="field">
+            <label for="height">Height</label>
+            <input id="height" type="number" min="64" step="32" value="512">
+          </div>
+          <div class="field">
+            <label for="frames">Frames</label>
+            <input id="frames" type="number" min="1" step="1" value="49">
+          </div>
+          <div class="field">
+            <label for="seed">Seed</label>
+            <input id="seed" type="number" min="0" value="0">
+          </div>
+        </div>
+
+        <button id="generate" class="primary-button" disabled>
+          <span>Generate</span><span aria-hidden="true">↗</span>
+        </button>
+        <p id="engine-message" class="helper-text">Checking inference engine...</p>
+      </section>
+
+      <section class="panel progress-panel">
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow">LIVE ACTIVITY</div>
+            <h2>Generation progress</h2>
+          </div>
+          <span id="job-state" class="state-label">IDLE</span>
+        </div>
+        <div class="progress-row">
+          <span id="progress-label">Waiting for a generation</span>
+          <span id="progress-value">0%</span>
+        </div>
+        <div class="progress-track"><div id="progress-bar" class="progress-fill"></div></div>
+        <div class="metrics-grid">
+          <div class="metric"><span>STEP</span><strong id="metric-step">—</strong></div>
+          <div class="metric"><span>BLOCK</span><strong id="metric-block">—</strong></div>
+          <div class="metric"><span>ELAPSED</span><strong id="metric-time">—</strong></div>
+        </div>
+        <div class="log-heading">ACTIVITY LOG</div>
+        <div id="activity-log" class="activity-log">
+          <div class="log-entry muted">Studio initialized. Waiting for a job.</div>
+        </div>
+      </section>
+
+      <section class="panel output-panel">
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow">RESULT</div>
+            <h2>Video preview</h2>
+          </div>
+          <span class="output-tag">LTX-2 AV</span>
+        </div>
+        <div id="video-empty" class="video-empty">
+          <div class="play-symbol">▶</div>
+          <strong>Your generated video will appear here</strong>
+          <span>Video and audio playback will be available when a generation completes.</span>
+        </div>
+        <video id="result-video" controls playsinline hidden></video>
+        <audio id="result-audio" controls hidden></audio>
+      </section>
+
+      <details class="panel model-panel">
+        <summary>
+          <span><span class="eyebrow">CONFIGURATION</span><strong>Model and environment paths</strong></span>
+          <span class="chevron">⌄</span>
+        </summary>
+        <div class="path-fields">
+          <div class="field"><label for="comfyui_root">ComfyUI root</label><input id="comfyui_root" type="text" placeholder="C:\ComfyUI"></div>
+          <div class="field"><label for="gguf_path">LTX-2 GGUF checkpoint</label><input id="gguf_path" type="text" placeholder="Path to LTX-2 GGUF"></div>
+          <div class="field"><label for="gemma_model_path">Gemma model</label><input id="gemma_model_path" type="text" placeholder="Path to Gemma GGUF"></div>
+          <div class="field"><label for="connector_path">AV connector</label><input id="connector_path" type="text" placeholder="Path to connector safetensors"></div>
+          <div class="field"><label for="vae_path">Video/audio VAE</label><input id="vae_path" type="text" placeholder="VAE configuration/path"></div>
+          <div class="field"><label for="llama_cpp_path">Custom llama.cpp wheel folder (optional)</label><input id="llama_cpp_path" type="text" placeholder="Path to custom llama_cpp package"></div>
+        </div>
+        <button id="save-settings" class="secondary-button">Save paths</button>
+        <span id="settings-message" class="helper-text"></span>
+      </details>
+    </main>
+    <footer>Runs locally · Python backend · CUDA inference only</footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
