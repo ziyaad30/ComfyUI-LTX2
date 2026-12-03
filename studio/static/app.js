@@ -30,7 +30,7 @@ async function loadStatus() {
 async function saveSettings() {
   const keys = [
     "comfyui_root", "gguf_path", "gemma_model_path",
-    "connector_path", "vae_path",
+    "connector_path", "video_vae_path", "audio_vae_path",
   ];
   const settings = Object.fromEntries(keys.map((key) => [key, byId(key).value.trim()]));
   const response = await fetch("/api/settings", {
