@@ -153,7 +153,9 @@ class StandaloneVideoVAE:
             with torch.device("meta"):
                 model = VideoVAE(version=2, config=self.config)
             model_keys = set(model.state_dict())
-            checkpoint_keys = set(checkpoint.keys()) - LEGACY_KEYS
+            all_checkpoint_keys = set(checkpoint.keys())
+            checkpoint_tensor_count = len(all_checkpoint_keys)
+            checkpoint_keys = all_checkpoint_keys - LEGACY_KEYS
             missing = sorted(model_keys - checkpoint_keys)
             unexpected = sorted(checkpoint_keys - model_keys)
             if missing or unexpected:
@@ -190,7 +192,7 @@ class StandaloneVideoVAE:
         torch.cuda.synchronize(self.device)
         self.model = model
         self.loaded_tensor_count = len(model_keys)
-        self.checkpoint_tensor_count = len(checkpoint_keys) + len(LEGACY_KEYS & set(checkpoint.keys()))
+        self.checkpoint_tensor_count = checkpoint_tensor_count
         self.total_vram_mb = round(total_bytes / 1024**2, 1)
 
     @torch.inference_mode()
