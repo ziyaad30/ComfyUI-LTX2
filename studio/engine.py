@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import importlib
 import logging
+import math
 import os
 import sys
 import time
@@ -266,7 +267,15 @@ class LTX2StudioEngine:
             frame_rate = float(payload.get("frame_rate", 24.0))
             width = int(payload.get("width", 768))
             height = int(payload.get("height", 512))
-            frames = int(payload.get("frames", 49))
+            if "duration_seconds" in payload:
+                duration_seconds = float(payload.get("duration_seconds", 2.0))
+                if not math.isfinite(duration_seconds) or not 0.1 <= duration_seconds <= 120:
+                    raise ValueError("Duration must be between 0.1 and 120 seconds.")
+                frame_intervals = max(1, math.floor((duration_seconds * frame_rate / 8) + 0.5))
+                frames = (frame_intervals * 8) + 1
+            else:
+                frames = int(payload.get("frames", 49))
+                duration_seconds = (frames - 1) / frame_rate
             seed = int(payload.get("seed", 0))
 
             if not 1 <= steps <= 50:
@@ -431,6 +440,7 @@ class LTX2StudioEngine:
                 "height": height,
                 "frames": frames,
                 "frame_rate": frame_rate,
+                "duration_seconds": (frames - 1) / frame_rate,
                 "seed": seed,
             }
         except Exception:
