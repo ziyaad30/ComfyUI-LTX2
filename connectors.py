@@ -1,4 +1,4 @@
-"""Official ComfyUI LTX-2 1D AV text connectors."""
+"""Standalone LTX-2 1D AV text connectors."""
 from __future__ import annotations
 from pathlib import Path
 import torch
@@ -12,26 +12,15 @@ CONNECTOR_REGISTERS=128
 
 
 def _new_connector():
-    try:
-        import comfy.ops
-        from comfy.ldm.lightricks.embeddings_connector import Embeddings1DConnector
-    except Exception as exc:
-        raise RuntimeError("This ComfyUI build does not expose the official LTX Embeddings1DConnector") from exc
-    dtype=torch.bfloat16
-    operations=comfy.ops.pick_operations(dtype,dtype,disable_fast_fp8=True)
-    return Embeddings1DConnector(
+    from .standalone_runtime.embeddings_connector import StandaloneEmbeddings1DConnector
+    return StandaloneEmbeddings1DConnector(
         attention_head_dim=CONNECTOR_HEAD_DIM,
         num_attention_heads=CONNECTOR_HEADS,
         num_layers=CONNECTOR_LAYERS,
         positional_embedding_max_pos=[4096],
         num_learnable_registers=CONNECTOR_REGISTERS,
-        apply_gated_attention=False,
-        connector_ff_bias=True,
-        dtype=dtype,
+        dtype=torch.bfloat16,
         device=torch.device("cpu"),
-        operations=operations,
-        split_rope=True,
-        double_precision_rope=True,
     )
 
 
@@ -82,20 +71,8 @@ def _load_one_connector(checkpoint_path: str,prefix: str):
 
 
 def _configure_turing_attention(module):
-    """Pin only this connector's attention modules to ComfyUI's PyTorch SDPA backend."""
-    try:
-        import comfy.ldm.modules.attention as attention_backend
-    except Exception as exc:
-        raise RuntimeError("Could not import ComfyUI's PyTorch attention backend") from exc
-    count=0
-    for submodule in module.modules():
-        preferred=getattr(submodule,"comfy_attention",None)
-        if preferred is not None and hasattr(preferred,"function"):
-            preferred.function=attention_backend.attention_pytorch
-            count+=1
-    if count==0:
-        raise RuntimeError("No ComfyUI attention modules found to configure for GTX 1650 FP16 execution")
-    return count
+    """Count standalone connector attention modules using PyTorch SDPA."""
+    return sum(1 for submodule in module.modules() if submodule.__class__.__name__ == "_Attention1D")
 
 
 def _run_one_connector(module,features:torch.Tensor,attention_mask:torch.Tensor):
