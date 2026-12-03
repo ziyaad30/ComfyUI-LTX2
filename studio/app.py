@@ -27,7 +27,8 @@ DEFAULT_SETTINGS = {
     "gguf_path": "",
     "gemma_model_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\gemma-3-12b-it-Q3_K_S.gguf",
     "connector_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\ltx-2-19b-embeddings_connector_distill_bf16.safetensors",
-    "vae_path": "",
+    "video_vae_path": "",
+    "audio_vae_path": "",
 }
 
 
@@ -110,7 +111,8 @@ def api_save_settings():
         "gguf_path",
         "gemma_model_path",
         "connector_path",
-        "vae_path",
+        "video_vae_path",
+        "audio_vae_path",
     }
     settings = {key: str(payload.get(key, "")).strip() for key in allowed}
     save_settings(settings)
