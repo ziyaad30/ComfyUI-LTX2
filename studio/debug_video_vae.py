@@ -108,7 +108,7 @@ def encode_reference_image(
 
         import av
         decoded_float = decoded.detach().float()
-        video_frames = decoded_float[0]
+        video_frames = decoded_float[0, ..., :3]
         frame_count, frame_height, frame_width, _ = video_frames.shape
         rgb_frames = video_frames.clamp(0.0, 1.0).mul(255.0).round().to(device="cpu", dtype=torch.uint8).numpy()
         mp4_buffer = io.BytesIO()
