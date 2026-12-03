@@ -84,7 +84,7 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="map" class="secondary" onclick="mapArchitecture()">Run Test 007 · Map VAE architecture</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
 <p class="note">Test 006 inspects the VAE safetensors header without loading weights or importing ComfyUI. Test 005 remains available as the reference MP4 round-trip. Nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
@@ -94,9 +94,9 @@ let latestReportText="";
 function displayReport(payload){
  latestReportText=JSON.stringify(payload,null,2);
  let shown=payload;
- if(payload && payload.test_id==="LTX2-VAE-CHECKPOINT-INSPECT-006"){
+ if(payload && (payload.test_id==="LTX2-VAE-CHECKPOINT-INSPECT-006" || payload.test_id==="LTX2-VAE-ARCHITECTURE-MAP-007")){
   shown={};
-  for(const key of ["test_id","result","checkpoint","tensor_count","parameter_count","dtype_counts","top_level_key_groups","cuda_device","cuda_total_vram_mb","elapsed_seconds","error"]){
+  for(const key of ["test_id","result","checkpoint","tensor_count","parameter_count","latent_channels","encoder_base_channels","decoder_base_channels","patch_size","encoder_stage_count","decoder_stage_count","encoder_stages","decoder_stages","tensor_groups","distinct_shape_count","largest_shape_groups","cuda_device","elapsed_seconds","error"]){
    if(payload[key]!==undefined)shown[key]=payload[key];
   }
  }else if(payload && typeof payload==="object"){
@@ -111,6 +111,16 @@ function displayReport(payload){
   }
  }
  document.getElementById("result").textContent=JSON.stringify(shown,null,2);
+}
+async function mapArchitecture(){
+ const button=document.getElementById("map");
+ button.disabled=true;button.textContent="Mapping architecture…";
+ document.getElementById("result").textContent="Reading VAE config and tensor shapes…";
+ try{
+  const response=await fetch("/api/architecture-map",{method:"POST"});
+  displayReport(await response.json());
+ }catch(error){displayReport({error:String(error)});}
+ finally{button.disabled=false;button.textContent="Run Test 007 · Map VAE architecture";}
 }
 async function inspectCheckpoint(){
  const button=document.getElementById("inspect");
@@ -224,6 +234,22 @@ def checkpoint_inspect():
         return jsonify(report)
     except Exception as exc:
         log.exception("Standalone VAE checkpoint inspection failed")
+        trace_lines = traceback.format_exc().strip().splitlines()
+        return jsonify({
+            "error": f"{type(exc).__name__}: {exc}",
+            "traceback": trace_lines[-8:],
+        }), 500
+
+
+@app.post("/api/architecture-map")
+def architecture_map():
+    try:
+        from debug_vae_architecture import inspect_video_vae_architecture
+        settings = load_settings()
+        report = inspect_video_vae_architecture(settings["video_vae_path"])
+        return jsonify(report)
+    except Exception as exc:
+        log.exception("Standalone VAE architecture mapping failed")
         trace_lines = traceback.format_exc().strip().splitlines()
         return jsonify({
             "error": f"{type(exc).__name__}: {exc}",
