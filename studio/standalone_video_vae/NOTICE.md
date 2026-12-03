@@ -19,6 +19,11 @@ distributed under GPL-3.0-or-later; see LICENSE.
 Studio changes replace ComfyUI runtime services with standard PyTorch/CUDA
 operations. The production app and its imports are not modified by this port.
 
+The standalone runtime's VAE wrapper flow (input cropping, input/output
+normalization, temporal image layout, chunked encoder/decoder calls, and OOM
+tile settings) is adapted from ComfyUI's `comfy/sd.py`, class `VAE`:
+https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/sd.py
+
 The standalone runtime's weighted multidimensional overlap-tiling routine is
 adapted from ComfyUI's `comfy/utils.py`, function
 `tiled_scale_multidim`:
