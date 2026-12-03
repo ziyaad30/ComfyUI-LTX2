@@ -150,26 +150,25 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
 }
 
 
-/* Keep the original top row; place model configuration beside the preview below it. */
+/* Desktop: keep the full controls stack on the left and preview on the right. */
 @media (min-width: 851px) {
   .workspace {
-    grid-template-columns: minmax(320px, .9fr) minmax(340px, 1.1fr);
+    grid-template-columns: minmax(340px, 0.82fr) minmax(420px, 1.18fr);
     grid-template-areas:
-      "generation progress"
+      "generation output"
+      "progress output"
       "configuration output";
     align-items: start;
   }
   .generation-panel { grid-area: generation; }
   .progress-panel { grid-area: progress; }
-  .model-panel {
-    grid-area: configuration;
-    grid-column: auto;
-  }
+  .model-panel { grid-area: configuration; grid-column: auto; }
   .output-panel {
     grid-area: output;
     grid-column: auto;
-    position: static;
-    align-self: start;
+    width: 100%;
+    position: sticky;
+    top: 18px;
   }
   #video-empty, #result-video {
     width: 100%;
@@ -187,5 +186,6 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
   .generation-panel, .progress-panel, .model-panel, .output-panel {
     grid-area: auto;
     grid-column: auto;
+    position: static;
   }
 }
