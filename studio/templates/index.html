@@ -24,6 +24,7 @@
     </header>
 
     <main class="workspace">
+      <div class="workspace-column left-column">
       <section class="panel generation-panel">
         <div class="section-heading">
           <div>
@@ -77,6 +78,24 @@
         <p id="engine-message" class="helper-text">Checking inference engine...</p>
       </section>
 
+      <details class="panel model-panel">
+        <summary>
+          <span><span class="eyebrow">CONFIGURATION</span><strong>Model and environment paths</strong></span>
+          <span class="chevron">⌄</span>
+        </summary>
+        <div class="path-fields">
+          <div class="field"><label for="comfyui_root">ComfyUI root</label><input id="comfyui_root" type="text" placeholder="C:\Users\User\PycharmProjects\pythonProject"></div>
+          <div class="field"><label for="gguf_path">LTX-2 GGUF checkpoint</label><input id="gguf_path" type="text" placeholder="Auto-filled: models\diffusion_models\ltx-2-19b-distilled-Q3_K_S.gguf"></div>
+          <div class="field"><label for="gemma_model_path">Gemma model</label><input id="gemma_model_path" type="text" placeholder="Auto-filled: models\clip\gemma-3-12b-it-Q3_K_S.gguf"></div>
+          <div class="field"><label for="connector_path">AV connector</label><input id="connector_path" type="text" placeholder="Auto-filled: models\clip\ltx-2-19b-embeddings_connector_distill_bf16.safetensors"></div>
+          <div class="field"><label for="video_vae_path">Video VAE checkpoint</label><input id="video_vae_path" type="text" placeholder="Auto-filled: models\vae\LTX2_video_vae_bf16.safetensors"></div>
+          <div class="field"><label for="audio_vae_path">Audio VAE checkpoint</label><input id="audio_vae_path" type="text" placeholder="Auto-filled: models\vae\LTX2_audio_vae_bf16.safetensors"></div>
+        </div>
+        <button id="save-settings" class="secondary-button">Save paths</button>
+        <span id="settings-message" class="helper-text"></span>
+      </details>
+            </div>
+      <div class="workspace-column right-column">
       <section class="panel progress-panel">
         <div class="section-heading">
           <div>
@@ -118,22 +137,8 @@
         <audio id="result-audio" controls hidden></audio>
       </section>
 
-      <details class="panel model-panel">
-        <summary>
-          <span><span class="eyebrow">CONFIGURATION</span><strong>Model and environment paths</strong></span>
-          <span class="chevron">⌄</span>
-        </summary>
-        <div class="path-fields">
-          <div class="field"><label for="comfyui_root">ComfyUI root</label><input id="comfyui_root" type="text" placeholder="C:\Users\User\PycharmProjects\pythonProject"></div>
-          <div class="field"><label for="gguf_path">LTX-2 GGUF checkpoint</label><input id="gguf_path" type="text" placeholder="Auto-filled: models\diffusion_models\ltx-2-19b-distilled-Q3_K_S.gguf"></div>
-          <div class="field"><label for="gemma_model_path">Gemma model</label><input id="gemma_model_path" type="text" placeholder="Auto-filled: models\clip\gemma-3-12b-it-Q3_K_S.gguf"></div>
-          <div class="field"><label for="connector_path">AV connector</label><input id="connector_path" type="text" placeholder="Auto-filled: models\clip\ltx-2-19b-embeddings_connector_distill_bf16.safetensors"></div>
-          <div class="field"><label for="video_vae_path">Video VAE checkpoint</label><input id="video_vae_path" type="text" placeholder="Auto-filled: models\vae\LTX2_video_vae_bf16.safetensors"></div>
-          <div class="field"><label for="audio_vae_path">Audio VAE checkpoint</label><input id="audio_vae_path" type="text" placeholder="Auto-filled: models\vae\LTX2_audio_vae_bf16.safetensors"></div>
-        </div>
-        <button id="save-settings" class="secondary-button">Save paths</button>
-        <span id="settings-message" class="helper-text"></span>
-      </details>
+      </div>
+
     </main>
     <footer>Runs locally · Python backend · CUDA inference only</footer>
   </div>
