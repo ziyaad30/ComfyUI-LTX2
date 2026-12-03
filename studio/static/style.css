@@ -148,3 +148,44 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
     position: static;
   }
 }
+
+
+/* Keep the original top row; place model configuration beside the preview below it. */
+@media (min-width: 851px) {
+  .workspace {
+    grid-template-columns: minmax(320px, .9fr) minmax(340px, 1.1fr);
+    grid-template-areas:
+      "generation progress"
+      "configuration output";
+    align-items: start;
+  }
+  .generation-panel { grid-area: generation; }
+  .progress-panel { grid-area: progress; }
+  .model-panel {
+    grid-area: configuration;
+    grid-column: auto;
+  }
+  .output-panel {
+    grid-area: output;
+    grid-column: auto;
+    position: static;
+    align-self: start;
+  }
+  #video-empty, #result-video {
+    width: 100%;
+    max-width: 640px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  #result-video { max-height: 52vh; }
+}
+@media (max-width: 850px) {
+  .workspace {
+    grid-template-columns: 1fr;
+    grid-template-areas: none;
+  }
+  .generation-panel, .progress-panel, .model-panel, .output-panel {
+    grid-area: auto;
+    grid-column: auto;
+  }
+}
