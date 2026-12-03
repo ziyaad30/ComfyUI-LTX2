@@ -27,7 +27,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
         import numpy as np
         import torch
         import comfy.model_management
-        import comfy.utils
+        from standalone_runtime.primitives import common_upscale
         from standalone_video_vae.runtime import StandaloneVideoVAE
         from PIL import Image
 
@@ -198,7 +198,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             target_height = latent_samples.shape[-2] * int(height_scale_factor)
             image_tensor = torch.from_numpy(reference_image).to(dtype=torch.float32).div_(255.0).unsqueeze(0)
             image_tensor = image_tensor.to(device=comfy.model_management.intermediate_device())
-            pixels = comfy.utils.common_upscale(
+            pixels = common_upscale(
                 image_tensor.movedim(-1, 1), target_width, target_height, "bilinear", "center"
             ).movedim(1, -1)
             # Add the single reference frame as the temporal axis expected by the 5D video VAE.
