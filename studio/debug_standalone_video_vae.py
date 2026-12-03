@@ -8,6 +8,14 @@ from safetensors import safe_open
 
 TEST_ID = "LTX2-STANDALONE-VIDEO-VAE-PARITY-010"
 
+# Legacy checkpoint-only statistics. ComfyUI's current processor uses only
+# std-of-means and mean-of-means; these three 128-element buffers are unused.
+IGNORED_LEGACY_STATISTICS = {
+    "per_channel_statistics.channel",
+    "per_channel_statistics.mean-of-stds",
+    "per_channel_statistics.mean-of-stds_over_std-of-means",
+}
+
 
 def inspect_standalone_video_vae(checkpoint_path: str) -> dict:
     """Build the standalone PyTorch VAE on meta and compare every state-dict shape."""
@@ -43,15 +51,22 @@ def inspect_standalone_video_vae(checkpoint_path: str) -> dict:
         for key, value in model.state_dict().items()
     }
 
-    missing = sorted(set(checkpoint_shapes) - set(model_shapes))
-    unexpected = sorted(set(model_shapes) - set(checkpoint_shapes))
+    present_legacy = sorted(IGNORED_LEGACY_STATISTICS & set(checkpoint_shapes))
+    ignored_legacy_shape_mismatches = [
+        {"key": key, "checkpoint": list(checkpoint_shapes[key]), "expected": [128]}
+        for key in present_legacy
+        if checkpoint_shapes[key] != (128,)
+    ]
+    active_checkpoint_keys = set(checkpoint_shapes) - IGNORED_LEGACY_STATISTICS
+    missing = sorted(active_checkpoint_keys - set(model_shapes))
+    unexpected = sorted(set(model_shapes) - active_checkpoint_keys)
     shape_mismatches = [
         {"key": key, "checkpoint": list(checkpoint_shapes[key]), "model": list(model_shapes[key])}
-        for key in sorted(set(checkpoint_shapes) & set(model_shapes))
+        for key in sorted(active_checkpoint_keys & set(model_shapes))
         if checkpoint_shapes[key] != model_shapes[key]
     ]
-    matched = len(set(checkpoint_shapes) & set(model_shapes)) - len(shape_mismatches)
-    passed = not missing and not unexpected and not shape_mismatches
+    matched = len(active_checkpoint_keys & set(model_shapes)) - len(shape_mismatches)
+    passed = not missing and not unexpected and not shape_mismatches and not ignored_legacy_shape_mismatches
 
     return {
         "test_id": TEST_ID,
@@ -60,10 +75,13 @@ def inspect_standalone_video_vae(checkpoint_path: str) -> dict:
         "checkpoint_tensor_count": len(checkpoint_shapes),
         "standalone_state_dict_tensor_count": len(model_shapes),
         "matched_tensor_count": matched,
+        "ignored_legacy_statistics": present_legacy,
+        "ignored_legacy_statistics_count": len(present_legacy),
+        "ignored_legacy_shape_mismatches": ignored_legacy_shape_mismatches,
         "missing_model_keys": missing[:20],
         "unexpected_model_keys": unexpected[:20],
         "shape_mismatches": shape_mismatches[:20],
-        "total_mismatch_count": len(missing) + len(unexpected) + len(shape_mismatches),
+        "total_mismatch_count": len(missing) + len(unexpected) + len(shape_mismatches) + len(ignored_legacy_shape_mismatches),
         "config_timestep_conditioning": bool(config.get("timestep_conditioning", False)),
         "cuda_device": torch.cuda.get_device_name(0),
         "model_device": "meta",
