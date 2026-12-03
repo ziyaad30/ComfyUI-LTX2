@@ -84,8 +84,8 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="map" class="secondary" onclick="mapArchitecture()">Run Test 007 · Map VAE architecture</button><button id="manifest" class="secondary" onclick="mapManifest()">Run Test 008 · Tensor manifest</button><button id="audit" class="secondary" onclick="auditConfig()">Run Test 009 · ComfyUI config audit</button><button id="standalone" class="secondary" onclick="testStandalone()">Run Test 010 · Standalone VAE model parity</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
-<p class="note">Test 006 inspects checkpoint metadata. Test 007 maps the VAE architecture. Test 008 inventories tensor names, shapes and dtypes. Test 009 checks the checkpoint config, including its explicit override of ComfyUI's v2 defaults. Test 010 constructs the standalone PyTorch VAE graph on meta and checks every parameter shape; no weights are loaded. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. Nothing is saved.</p>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="map" class="secondary" onclick="mapArchitecture()">Run Test 007 · Map VAE architecture</button><button id="manifest" class="secondary" onclick="mapManifest()">Run Test 008 · Tensor manifest</button><button id="audit" class="secondary" onclick="auditConfig()">Run Test 009 · ComfyUI config audit</button><button id="standalone" class="secondary" onclick="testStandalone()">Run Test 010 · Standalone VAE model parity</button><button id="cudaDecode" class="secondary" onclick="testCudaDecode()">Run Test 011 · Load weights + CUDA decode</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
+<p class="note">Test 006 inspects checkpoint metadata. Test 007 maps the VAE architecture. Test 008 inventories tensor names, shapes and dtypes. Test 009 checks the checkpoint config, including its explicit override of ComfyUI's v2 defaults. Test 010 constructs the standalone PyTorch VAE graph on meta and checks every parameter shape; no weights are loaded. Test 011 loads the actual checkpoint tensors onto CUDA as FP16 (for GTX 1650 compatibility) and runs a minimal decode. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. Nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
@@ -96,7 +96,7 @@ function displayReport(payload){
  let shown=payload;
  if(payload && (payload.test_id==="LTX2-VAE-CHECKPOINT-INSPECT-006" || payload.test_id==="LTX2-VAE-ARCHITECTURE-MAP-007" || payload.test_id==="LTX2-VAE-TENSOR-MANIFEST-008" || payload.test_id==="LTX2-VAE-COMFY-CONFIG-AUDIT-009" || payload.test_id==="LTX2-STANDALONE-VIDEO-VAE-PARITY-010")){
   shown={};
-  for(const key of ["test_id","result","checkpoint","checkpoint_tensor_count","standalone_state_dict_tensor_count","matched_tensor_count","ignored_legacy_statistics_count","ignored_legacy_statistics","ignored_legacy_shape_mismatches","missing_model_keys","unexpected_model_keys","shape_mismatches","total_mismatch_count","model_device","weights_loaded","config_source","comfyui_default_timestep_conditioning","checkpoint_timestep_conditioning","timestep_conditioning_is_metadata_override","config_fields_checked","config_fields_matched","mismatched_fields","actual_core_config","encoder_stage_count","decoder_stage_count","tensor_count","parameter_count","dtype_counts","module_type_counts","module_group_count","top_module_groups","top_level_key_groups","latent_channels","encoder_base_channels","decoder_base_channels","patch_size","encoder_stage_count","decoder_stage_count","encoder_stages","decoder_stages","tensor_groups","distinct_shape_count","largest_shape_groups","cuda_device","cuda_total_vram_mb","elapsed_seconds","error"]){
+  for(const key of ["test_id","result","checkpoint","checkpoint_tensor_count","standalone_state_dict_tensor_count","matched_tensor_count","ignored_legacy_statistics_count","ignored_legacy_statistics","ignored_legacy_shape_mismatches","missing_model_keys","unexpected_model_keys","shape_mismatches","total_mismatch_count","model_device","weights_loaded","config_source","comfyui_default_timestep_conditioning","checkpoint_timestep_conditioning","timestep_conditioning_is_metadata_override","config_fields_checked","config_fields_matched","mismatched_fields","actual_core_config","encoder_stage_count","decoder_stage_count","tensor_count","parameter_count","dtype_counts","module_type_counts","module_group_count","top_module_groups","top_level_key_groups","latent_channels","encoder_base_channels","decoder_base_channels","patch_size","encoder_stage_count","decoder_stage_count","encoder_stages","decoder_stages","tensor_groups","distinct_shape_count","largest_shape_groups","cuda_device","cuda_total_vram_mb","cuda_free_mb","estimated_fp16_weight_mb","required_reserve_mb","compute_device","compute_dtype","source_checkpoint_dtype","cpu_fallback","checkpoint_weight_tensor_reads","model_parameter_tensors_loaded","input_latent_shape","output_video_shape","output_finite","output_min","output_max","cuda_allocated_after_load_mb","cuda_peak_allocated_mb","elapsed_seconds","error"]){
    if(payload[key]!==undefined)shown[key]=payload[key];
   }
  }else if(payload && typeof payload==="object"){
@@ -151,6 +151,16 @@ async function testStandalone(){
   displayReport(await response.json());
  }catch(error){displayReport({error:String(error)});}
  finally{button.disabled=false;button.textContent="Run Test 010 · Standalone VAE model parity";}
+}
+async function testCudaDecode(){
+ const button=document.getElementById("cudaDecode");
+ button.disabled=true;button.textContent="Loading weights + decoding…";
+ document.getElementById("result").textContent="Checking free VRAM, loading the real VAE checkpoint onto CUDA, then decoding a tiny latent…";
+ try{
+  const response=await fetch("/api/standalone-vae-cuda-decode",{method:"POST"});
+  displayReport(await response.json());
+ }catch(error){displayReport({error:String(error)});}
+ finally{button.disabled=false;button.textContent="Run Test 011 · Load weights + CUDA decode";}
 }
 async function inspectCheckpoint(){
  const button=document.getElementById("inspect");
@@ -330,6 +340,24 @@ def standalone_vae_parity():
             "error": f"{type(exc).__name__}: {exc}",
             "traceback": trace_lines[-8:],
         }), 500
+
+@app.post("/api/standalone-vae-cuda-decode")
+def standalone_vae_cuda_decode():
+    try:
+        from debug_standalone_video_vae_cuda import run_standalone_video_vae_cuda_decode
+        report = run_standalone_video_vae_cuda_decode(load_settings()["video_vae_path"])
+        return jsonify(report)
+    except Exception as exc:
+        log.exception("Standalone CUDA VAE decode failed")
+        trace_lines = traceback.format_exc().strip().splitlines()
+        return jsonify({
+            "test_id": "LTX2-STANDALONE-VIDEO-VAE-CUDA-DECODE-011",
+            "result": "STANDALONE_VIDEO_VAE_CUDA_DECODE_ERROR",
+            "error": f"{type(exc).__name__}: {exc}",
+            "traceback": trace_lines[-8:],
+            "cpu_fallback": False,
+        }), 500
+
 
 @app.get("/api/video-preview/<preview_id>")
 def video_preview(preview_id: str):
