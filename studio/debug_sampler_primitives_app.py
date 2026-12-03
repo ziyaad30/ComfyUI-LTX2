@@ -29,13 +29,13 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
 </style></head><body><main class="wrap"><h1>LTX-2 Studio · Standalone AV Connector</h1>
 <p>Port 5555. Loads both real AV connector weight sets, executes the standalone connector on CUDA, and verifies clean imports without ComfyUI. Also retains sampler parity checks. No output files are written.</p>
-<section class="panel"><button id="run" onclick="runTest()">Test 010 · Standalone AV text connector</button>
+<section class="panel"><button id="run" onclick="runTest()">Test 011 · Standalone AV text connector</button>
 <p class="note">CUDA required. Uses deterministic tensors and validates production sampler source imports.</p></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running standalone connector and parity tests…";r.textContent="Loading AV connector checkpoint and CUDA test tensors…";
 try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
-catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 009 · Standalone AV text connector";}}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 011 · Standalone AV text connector";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -78,7 +78,7 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-010"
+    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-011"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -97,12 +97,12 @@ def run_test():
         )
         from comfy.utils import reshape_mask as comfy_reshape_mask
         import comfy.model_management as comfy_mm
-        from standalone_runtime.model_management import (
+        from _ltx2_studio_core.studio.standalone_runtime.model_management import (
             intermediate_device as standalone_intermediate_device,
             release_cuda_cache as standalone_release_cuda_cache,
         )
-        from standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
-        from standalone_runtime.rope import (
+        from _ltx2_studio_core.studio.standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
+        from _ltx2_studio_core.studio.standalone_runtime.rope import (
             generate_freq_grid_np as standalone_generate_freq_grid_np,
             generate_freqs as standalone_generate_freqs,
             freqs_cis_matrix as standalone_freqs_cis_matrix,
@@ -204,7 +204,7 @@ if loaded_comfy:
             "engine_has_no_comfy_dependencies": "comfy." not in engine_source and "comfyui_root" not in engine_source,
             "engine_has_no_comfy_imports": "comfy." not in engine_source,
             "i2v_has_no_comfy_imports": "comfy." not in i2v_source,
-            "i2v_uses_standalone_resize": "from standalone_runtime.primitives import common_upscale" in i2v_source and "comfy.utils" not in i2v_source,
+            "i2v_uses_standalone_resize": "from _ltx2_studio_core.studio.standalone_runtime.primitives import common_upscale" in i2v_source and "comfy.utils" not in i2v_source,
             "i2v_uses_standalone_video_vae": "from standalone_video_vae.runtime import StandaloneVideoVAE" in i2v_source,
             "app_has_no_comfy_root_setting": "comfyui_root" not in (ROOT / "app.py").read_text(encoding="utf-8"),
             "settings_ui_has_no_comfy_root_field": "comfyui_root" not in (ROOT / "templates" / "index.html").read_text(encoding="utf-8"),
