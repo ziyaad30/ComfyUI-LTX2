@@ -72,34 +72,37 @@ async function copyAll(){const value=fullReport||document.getElementById("report
 
 
 def _parse_checkpoint_config(metadata: dict) -> dict:
+    """
+    Safetensors metadata is optional. Some converted connector packs retain the
+    weights but omit the original unified-checkpoint config metadata. The V2
+    feature extractor is therefore identified from its dual aggregate tensors;
+    any config values that are present are still validated.
+    """
     raw = metadata.get("config")
     if raw is None:
-        raise ValueError("Connector checkpoint has no 'config' metadata; cannot safely select the LTX-2.3 V2 architecture.")
+        return {}
     try:
         config = raw if isinstance(raw, dict) else json.loads(raw)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError(f"Could not parse connector 'config' metadata: {exc}") from exc
     transformer = config.get("transformer") if isinstance(config, dict) else None
+    if transformer is None:
+        return {}
     if not isinstance(transformer, dict):
-        raise ValueError("Connector metadata is missing config.transformer.")
+        raise ValueError("Connector config.transformer must be an object.")
     expected = {
         "caption_proj_before_connector": True,
         "caption_projection_first_linear": False,
         "caption_proj_input_norm": False,
         "caption_projection_second_linear": False,
     }
-    present = expected.keys() & transformer.keys()
-    if not present:
-        raise ValueError("This checkpoint does not declare the LTX-2.3 V2 feature-extractor settings.")
-    missing = expected.keys() - present
-    if missing:
-        raise ValueError("Partial LTX-2.3 V2 config; missing: " + ", ".join(sorted(missing)))
-    wrong = [f"{key}={transformer[key]!r} (expected {value!r})"
-             for key, value in expected.items() if transformer[key] != value]
-    if wrong:
-        raise ValueError("Unsupported V2 feature-extractor config: " + "; ".join(wrong))
+    for key, expected_value in expected.items():
+        if key in transformer and transformer[key] != expected_value:
+            raise ValueError(
+                f"Unsupported feature-extractor config: {key}={transformer[key]!r}; "
+                f"expected {expected_value!r}."
+            )
     return transformer
-
 
 def _inspect_connector(path: Path):
     import torch
@@ -110,9 +113,19 @@ def _inspect_connector(path: Path):
         metadata = sf.metadata() or {}
         transformer = _parse_checkpoint_config(metadata)
         keys = list(sf.keys())
-        input_width = 3840 * 49
+        # The standalone connector file may omit the original model config.
+        # Dual aggregate tensors are the authoritative V2 architecture marker.
         video_key = "text_embedding_projection.video_aggregate_embed.weight"
         audio_key = "text_embedding_projection.audio_aggregate_embed.weight"
+        has_video_v2 = video_key in keys
+        has_audio_v2 = audio_key in keys
+        if not (has_video_v2 and has_audio_v2):
+            raise ValueError(
+                "Checkpoint does not contain both V2 aggregate projection weights; "
+                "found video=%s, audio=%s. This is not the expected LTX-2.3 AV connector pack."
+                % (has_video_v2, has_audio_v2)
+            )
+        input_width = 3840 * 49
         required = (video_key, audio_key,
                     "text_embedding_projection.video_aggregate_embed.bias",
                     "text_embedding_projection.audio_aggregate_embed.bias")
@@ -133,6 +146,8 @@ def _inspect_connector(path: Path):
             raise ValueError(f"Checkpoint connector tensors missing: video={len(video_keys)}, audio={len(audio_keys)}")
         return {
             "metadata": {key: value for key, value in metadata.items() if key != "config"},
+            "config_metadata_present": "config" in metadata,
+            "feature_extractor_variant": "V2 (dual aggregate tensors)",
             "transformer_config": transformer,
             "video_projection_shape": list(video_shape),
             "audio_projection_shape": list(audio_shape),
@@ -300,6 +315,8 @@ def text_encoder_test():
             "connector_checkpoint": str(connector_path),
             "checkpoint_metadata": connector_info["metadata"],
             "v2_transformer_config": connector_info["transformer_config"],
+            "config_metadata_present": connector_info["config_metadata_present"],
+            "feature_extractor_variant": connector_info["feature_extractor_variant"],
             "prompt_tokens": len(tokens),
             "gemma_hidden_states": {"shape": list(states.shape), "dtype": str(states.dtype),
                                     "layers_including_embedding": int(states.shape[-1]),
