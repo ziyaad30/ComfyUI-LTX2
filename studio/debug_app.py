@@ -26,11 +26,11 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px}
 </style></head><body><main class="wrap">
 <h1>LTX-2.3 · Connector Checkpoint Inventory</h1>
-<p class="sub">Metadata-only inspection of the downloaded safetensors file. Does not load Gemma, run inference, use CUDA, or modify production files.</p>
+<p class="sub">Compact, header-only inspection. No Gemma inference, CUDA, tensor payload loading, or production changes.</p>
 <section class="panel">
 <label for="connector">LTX-2.3 embeddings connector checkpoint</label>
 <input id="connector" value="C:/Users/User/PycharmProjects/pythonProject/models/clip/ltx-2.3-22b-distilled_embeddings_connectors.safetensors">
-<p class="note">Reads safetensors header metadata, every tensor name, shape and dtype. It does not load tensor contents into RAM.</p>
+<p class="note">Reports tensor groups, a few sample keys, and relevant projection keys only. No full tensor listing.</p>
 <button id="run" onclick="runTest()">Inspect connector checkpoint</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
@@ -38,7 +38,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 let fullReport="";
 async function runTest(){
  const button=document.getElementById("run"),report=document.getElementById("report");
- button.disabled=true;button.textContent="Reading safetensors header…";report.textContent="Inspecting tensor names, shapes and dtypes…";
+ button.disabled=true;button.textContent="Reading checkpoint header…";report.textContent="Inspecting tensor metadata…";
  try{const response=await fetch("/api/test/connector-inventory",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({connector_path:document.getElementById("connector").value})});
  const result=await response.json();fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
@@ -59,25 +59,36 @@ def _inspect_checkpoint(path: Path) -> dict:
     with safe_open(str(path), framework="pt", device="cpu") as sf:
         metadata = sf.metadata() or {}
         keys = sorted(sf.keys())
-        tensors = []
-        prefix_counts = Counter()
-        dtype_counts = Counter()
+        groups = Counter()
+        dtypes = Counter()
+        samples = []
+        relevant = []
         for key in keys:
-            view = sf.get_slice(key)
-            shape = list(view.get_shape())
-            dtype = str(view.get_dtype())
-            tensors.append({"name": key, "shape": shape, "dtype": dtype})
-            dtype_counts[dtype] += 1
             parts = key.split(".")
-            prefix = ".".join(parts[:2]) if len(parts) > 1 else parts[0]
-            prefix_counts[prefix] += 1
+            groups[parts[0]] += 1
+            view = sf.get_slice(key)
+            dtype = str(view.get_dtype())
+            dtypes[dtype] += 1
+            shape = list(view.get_shape())
+            if len(samples) < 8:
+                samples.append({"name": key, "shape": shape, "dtype": dtype})
+            low = key.lower()
+            if any(term in low for term in ("video", "audio", "aggregate_embed", "connector")):
+                if len(relevant) < 20:
+                    relevant.append({"name": key, "shape": shape, "dtype": dtype})
 
     return {
-        "tensor_count": len(tensors),
-        "metadata": metadata,
-        "dtype_counts": dict(dtype_counts),
-        "top_level_prefix_counts": dict(prefix_counts.most_common()),
-        "tensors": tensors,
+        "tensor_count": len(keys),
+        "metadata_keys": sorted(metadata.keys()),
+        "metadata_config_present": "config" in metadata,
+        "dtype_counts": dict(dtypes),
+        "top_level_groups": dict(groups.most_common(12)),
+        "sample_tensors": samples,
+        "relevant_tensors_first_20": relevant,
+        "relevant_tensors_truncated": sum(
+            1 for key in keys
+            if any(term in key.lower() for term in ("video", "audio", "aggregate_embed", "connector"))
+        ) > len(relevant),
     }
 
 
@@ -103,12 +114,10 @@ def connector_inventory_test():
         return jsonify({
             "test_id": "LTX23-CONNECTOR-INVENTORY-001",
             "result": "PASS",
-            "checkpoint": str(path),
             **inventory,
-            "timing_seconds": {"total": round(time.perf_counter() - started, 3)},
+            "total_seconds": round(time.perf_counter() - started, 3),
             "disk_writes": False,
             "production_files_modified": False,
-            "note": "Header-only inventory. No tensor payloads were loaded; no Gemma or llama-cpp-python code was invoked."
         })
     except Exception as exc:
         log.exception("Connector inventory failed")
