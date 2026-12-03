@@ -35,7 +35,7 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running standalone connector and parity tests…";r.textContent="Loading AV connector checkpoint and CUDA test tensors…";
 try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
-catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 012 · Standalone AV text connector";}}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 013 · Standalone AV text connector";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -78,15 +78,16 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-012"
+    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-013"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
                         "error": "CUDA is unavailable; CPU fallback is disabled."}), 500
     try:
         comfy_root = _configure_comfy()
-        # Establish the private repository package namespace before importing
-        # any _ltx2_studio_core.studio.* test dependencies.
+        # Add the real Studio package directory for direct standalone_runtime imports.
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
         sampler = _load_sampler()
         from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier as ComfyAudioPatchifier
         from comfy.ldm.lightricks.symmetric_patchifier import SymmetricPatchifier as ComfyVideoPatchifier
@@ -100,12 +101,12 @@ def run_test():
         )
         from comfy.utils import reshape_mask as comfy_reshape_mask
         import comfy.model_management as comfy_mm
-        from _ltx2_studio_core.studio.standalone_runtime.model_management import (
+        from standalone_runtime.model_management import (
             intermediate_device as standalone_intermediate_device,
             release_cuda_cache as standalone_release_cuda_cache,
         )
-        from _ltx2_studio_core.studio.standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
-        from _ltx2_studio_core.studio.standalone_runtime.rope import (
+        from standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
+        from standalone_runtime.rope import (
             generate_freq_grid_np as standalone_generate_freq_grid_np,
             generate_freqs as standalone_generate_freqs,
             freqs_cis_matrix as standalone_freqs_cis_matrix,
@@ -206,7 +207,7 @@ if loaded_comfy:
             "engine_has_no_comfy_dependencies": "comfy." not in engine_source and "comfyui_root" not in engine_source,
             "engine_has_no_comfy_imports": "comfy." not in engine_source,
             "i2v_has_no_comfy_imports": "comfy." not in i2v_source,
-            "i2v_uses_standalone_resize": "from _ltx2_studio_core.studio.standalone_runtime.primitives import common_upscale" in i2v_source and "comfy.utils" not in i2v_source,
+            "i2v_uses_standalone_resize": "from standalone_runtime.primitives import common_upscale" in i2v_source and "comfy.utils" not in i2v_source,
             "i2v_uses_standalone_video_vae": "from standalone_video_vae.runtime import StandaloneVideoVAE" in i2v_source,
             "app_has_no_comfy_root_setting": "comfyui_root" not in (ROOT / "app.py").read_text(encoding="utf-8"),
             "settings_ui_has_no_comfy_root_field": "comfyui_root" not in (ROOT / "templates" / "index.html").read_text(encoding="utf-8"),
