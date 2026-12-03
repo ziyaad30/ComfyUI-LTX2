@@ -249,7 +249,12 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             )
 
             self._check_cancelled(cancel_event, cancelled_error)
-            self._report(progress, started, 84, "Decoding audio with the separate audio VAE")
+            self._report(progress, started, 84, "Loading audio VAE for decode")
+            audio_vae = self._load_vae(
+                str(Path(settings["audio_vae_path"]).expanduser()),
+                audio=True,
+            )
+            self._report(progress, started, 85, "Decoding audio with the separate audio VAE")
             with torch.inference_mode():
                 audio_decoded = audio_vae.decode(sampled_audio["samples"])
             audio_waveform = audio_decoded.movedim(-1, 1).to(device="cpu")
