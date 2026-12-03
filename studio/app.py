@@ -10,13 +10,17 @@ from typing import Any
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from engine import LTX2StudioEngine
+from i2v_engine import LTX2StudioI2VEngine
 
 ROOT = Path(__file__).resolve().parent
 SETTINGS_PATH = ROOT / "settings.json"
 OUTPUT_DIR = ROOT / "outputs"
+UPLOAD_DIR = ROOT / "uploads"
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 engine = LTX2StudioEngine()
+i2v_engine = LTX2StudioI2VEngine()
 jobs: dict[str, dict[str, Any]] = {}
 job_events: dict[str, Queue] = {}
 job_cancel: dict[str, threading.Event] = {}
@@ -91,7 +95,8 @@ def run_job(job_id: str, payload: dict[str, Any]) -> None:
                 jobs[job_id]["progress"] = data
             publish(job_id, {"type": "progress", **data})
 
-        result = engine.generate(
+        selected_engine = i2v_engine if payload.get("mode") == "i2v" else engine
+        result = selected_engine.generate(
             payload,
             load_settings(),
             report_progress,
@@ -229,6 +234,25 @@ def api_output_file(filename: str):
     return send_from_directory(OUTPUT_DIR, filename, conditional=True)
 
 
+@app.post("/api/upload-image")
+def api_upload_image():
+    uploaded = request.files.get("image")
+    if uploaded is None or not uploaded.filename:
+        return jsonify({"error": "Choose an image to upload."}), 400
+    try:
+        from PIL import Image
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        image_id = uuid.uuid4().hex
+        image_path = UPLOAD_DIR / (image_id + ".png")
+        with Image.open(uploaded.stream) as source:
+            if source.format not in {"PNG", "JPEG", "WEBP"}:
+                return jsonify({"error": "Use a PNG, JPG, or WebP image."}), 400
+            source.convert("RGB").save(image_path, format="PNG", optimize=True)
+        return jsonify({"image_path": str(image_path), "filename": uploaded.filename})
+    except Exception as exc:
+        return jsonify({"error": "Could not read image: " + type(exc).__name__ + ": " + str(exc)}), 400
+
+
 @app.post("/api/generate")
 def api_generate():
     with jobs_lock:
@@ -254,6 +278,14 @@ def api_generate():
         }), 503
 
     payload = request.get_json(silent=True) or {}
+    mode = str(payload.get("mode", "t2v")).lower()
+    if mode not in {"t2v", "i2v"}:
+        return jsonify({"error": "Unknown generation mode."}), 400
+    if mode == "i2v":
+        image_path = Path(str(payload.get("image_path", "")).strip()).resolve()
+        if image_path.parent != UPLOAD_DIR.resolve() or not image_path.is_file():
+            return jsonify({"error": "Upload a reference image first."}), 400
+    payload["mode"] = mode
     prompt = str(payload.get("prompt", "")).strip()
     if not prompt:
         return jsonify({"error": "Enter a prompt first."}), 400
