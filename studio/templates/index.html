@@ -25,6 +25,11 @@
 
     <main class="workspace">
       <div class="workspace-column left-column">
+      <div class="mode-tabs" role="tablist" aria-label="Generation mode">
+        <button id="tab-t2v" class="mode-tab active" type="button" role="tab" aria-selected="true">Text to Video</button>
+        <button id="tab-i2v" class="mode-tab" type="button" role="tab" aria-selected="false">Image to Video</button>
+      </div>
+      <div id="t2v-tab-panel" class="tab-panel">
       <section class="panel generation-panel">
         <div class="section-heading">
           <div>
@@ -76,6 +81,48 @@
           <button id="cancel" class="cancel-button" disabled>Stop generation</button>
         </div>
         <p id="engine-message" class="helper-text">Checking inference engine...</p>
+      </section>
+      </div>
+
+      <section id="i2v-tab-panel" class="panel generation-panel tab-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow">CREATE</div>
+            <h1>Image to video</h1>
+          </div>
+          <span class="section-icon">✦</span>
+        </div>
+        <label for="i2v-image">Reference image</label>
+        <input id="i2v-image" type="file" accept="image/png,image/jpeg,image/webp">
+        <div id="i2v-image-preview-wrap" class="image-preview-wrap" hidden>
+          <img id="i2v-image-preview" alt="Selected reference image">
+          <span id="i2v-image-name" class="field-hint"></span>
+        </div>
+        <label for="i2v-prompt">Prompt</label>
+        <textarea id="i2v-prompt" rows="5" placeholder="Describe how the reference image should come to life..."></textarea>
+        <div class="settings-grid">
+          <div class="field">
+            <label for="i2v-strength">Image strength</label>
+            <input id="i2v-strength" type="number" min="0" max="1" step="0.05" value="1">
+            <span class="field-hint">1.0 preserves the reference frame strongly.</span>
+          </div>
+          <div class="field"><label for="i2v-steps">Sampling steps</label><input id="i2v-steps" type="number" min="1" max="50" value="4"></div>
+          <div class="field">
+            <label for="i2v-duration">Duration (seconds)</label>
+            <input id="i2v-duration" type="number" min="0.1" max="120" step="0.1" value="2">
+            <span id="i2v-duration-estimate" class="field-hint">Actual duration: 2.00 s · 49 frames</span>
+          </div>
+          <div class="field"><label for="i2v-fps">Frame rate (FPS)</label><input id="i2v-fps" type="number" min="1" max="120" step="0.1" value="24"></div>
+          <div class="field"><label for="i2v-frames">Frames</label><input id="i2v-frames" type="number" min="1" step="8" value="49" readonly aria-readonly="true"></div>
+          <div class="field"><label for="i2v-width">Width</label><input id="i2v-width" type="number" min="64" step="32" value="768"></div>
+          <div class="field"><label for="i2v-height">Height</label><input id="i2v-height" type="number" min="64" step="32" value="512"></div>
+          <div class="field"><label for="i2v-seed">Seed</label><input id="i2v-seed" type="number" min="0" value="0"></div>
+        </div>
+        <div class="generation-actions">
+          <button id="i2v-generate" class="primary-button" disabled><span>Generate</span><span aria-hidden="true">↗</span></button>
+          <button id="i2v-cancel" class="cancel-button" disabled>Stop generation</button>
+        </div>
+        <p class="helper-text">Uses the same LTX-2 checkpoint and Beta-parity block-swap sampler. The reference image is encoded by the video VAE and applied through a latent noise mask.</p>
       </section>
 
       <details class="panel model-panel">
