@@ -35,7 +35,7 @@ class LTX2NativeBlockSwapKSampler:
 
     def sample(self, native_model, positive, video_latent, audio_latent,
                steps, frame_rate, seed, causal_temporal_positioning=False,
-               working_set_trim_interval=15):
+               working_set_trim_interval=15, cancel_event=None, progress_callback=None):
         from .block_swap_beta_sampler import sample_block_swap
         return sample_block_swap(
             native_model=native_model,
@@ -47,4 +47,6 @@ class LTX2NativeBlockSwapKSampler:
             seed=seed,
             causal_temporal_positioning=causal_temporal_positioning,
             working_set_trim_interval=working_set_trim_interval,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
         )
