@@ -102,7 +102,9 @@ function applyJobProgress(progress) {
 function watchExistingJob(jobId) {
   window.activeJobId = jobId;
   byId("generate").disabled = true;
+  byId("i2v-generate").disabled = true;
   byId("cancel").disabled = false;
+  byId("i2v-cancel").disabled = false;
   byId("job-state").textContent = "RUNNING";
   addLog("Connected to a generation already running in another browser session.");
 
@@ -117,8 +119,7 @@ function watchExistingJob(jobId) {
         setProgress(100, "Generation complete");
         showJobResult(job.result);
         addLog("Generation completed.", "success");
-        byId("generate").disabled = false;
-        byId("cancel").disabled = true;
+        setJobControls(false);
         window.clearInterval(window.activeJobPoll);
         window.activeJobPoll = null;
       } else if (job.status === "failed" || job.status === "cancelled") {
@@ -130,8 +131,7 @@ function watchExistingJob(jobId) {
       }
     } catch (error) {
       addLog(error.message, "error");
-      byId("generate").disabled = false;
-      byId("cancel").disabled = true;
+      setJobControls(false);
       window.clearInterval(window.activeJobPoll);
       window.activeJobPoll = null;
     }
@@ -149,7 +149,9 @@ async function loadStatus() {
   pill.textContent = data.engine_ready ? "Engine ready" : "UI ready · engine pending";
   pill.className = `status-pill ${data.engine_ready ? "status-ready" : "status-idle"}`;
   byId("engine-message").textContent = data.engine_message;
-  byId("generate").disabled = !data.engine_ready || Boolean(data.active_job);
+  window.engineReady = Boolean(data.engine_ready);
+  byId("generate").disabled = !window.engineReady || Boolean(data.active_job);
+  byId("i2v-generate").disabled = !window.engineReady || Boolean(data.active_job);
   Object.entries(data.settings || {}).forEach(([key, value]) => {
     if (byId(key)) byId(key).value = value;
   });
@@ -291,21 +293,23 @@ async function cancelGeneration() {
   const jobId = window.activeJobId;
   if (!jobId) return;
   byId("cancel").disabled = true;
+  byId("i2v-cancel").disabled = true;
   addLog("Stop requested. Waiting for the current transformer block to finish...");
   await fetch(`/api/jobs/${jobId}/cancel`, {method: "POST"});
 }
 
 byId("cancel").addEventListener("click", cancelGeneration);
-byId("generate").addEventListener("click", startGeneration);
+byId("i2v-cancel").addEventListener("click", cancelGeneration);
+byId("generate").addEventListener("click", () => startGeneration("t2v"));
+byId("i2v-generate").addEventListener("click", () => startGeneration("i2v"));
+byId("tab-t2v").addEventListener("click", () => selectMode("t2v"));
+byId("tab-i2v").addEventListener("click", () => selectMode("i2v"));
+byId("i2v-image").addEventListener("change", (event) => uploadReferenceImage(event.target.files[0]));
 byId("save-settings").addEventListener("click", saveSettings);
-byId("duration").addEventListener("input", () => {
-  updateFrameEstimate();
-  saveLastInputs();
-});
-byId("fps").addEventListener("input", () => {
-  updateFrameEstimate();
-  saveLastInputs();
-});
+for (const prefix of ["", "i2v-"]) {
+  byId(prefix + "duration").addEventListener("input", () => { updateFrameEstimate(prefix); saveLastInputs(); });
+  byId(prefix + "fps").addEventListener("input", () => { updateFrameEstimate(prefix); saveLastInputs(); });
+}
 for (const id of PERSISTED_INPUTS) {
   const element = byId(id);
   if (element && id !== "duration" && id !== "fps") {
@@ -314,6 +318,8 @@ for (const id of PERSISTED_INPUTS) {
   }
 }
 updateFrameEstimate();
+updateFrameEstimate("i2v-");
+try { selectMode(localStorage.getItem("ltx2-studio:mode") || "t2v"); } catch (error) { selectMode("t2v"); }
 loadStatus()
   .then(restoreLastInputs)
   .catch((error) => {
