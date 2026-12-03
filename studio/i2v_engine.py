@@ -14,6 +14,27 @@ from engine import LTX2StudioEngine
 class LTX2StudioI2VEngine(LTX2StudioEngine):
     """Isolated image-to-video path; T2V engine remains unchanged."""
 
+    @staticmethod
+    def _load_comfy_video_vae(path: str):
+        """Use ComfyUI's proven VAE wrapper for I2V reference encoding."""
+        import comfy.sd
+        import comfy.utils
+
+        state_dict, metadata = comfy.utils.load_torch_file(
+            path,
+            return_metadata=True,
+        )
+        vae = comfy.sd.VAE(sd=state_dict, metadata=metadata)
+        vae.throw_exception_if_invalid()
+        del state_dict
+        if vae.latent_channels != 128 or vae.latent_dim != 3:
+            raise RuntimeError(
+                "I2V reference encoder must be an LTX-2 video VAE "
+                f"(128 channels, 3D); got {vae.latent_channels} channels "
+                f"and latent rank {vae.latent_dim}."
+            )
+        return vae
+
     def generate(
         self,
         payload: dict[str, Any],
@@ -186,7 +207,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 5.5, "Encoding reference image with the LTX-2 video VAE")
-            video_vae = self._load_video_vae(
+            video_vae = self._load_comfy_video_vae(
                 str(Path(settings["video_vae_path"]).expanduser())
             )
             _, height_scale_factor, width_scale_factor = video_vae.downscale_index_formula
@@ -219,7 +240,6 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 "noise_mask": noise_mask,
             }
             del reference_image, image_tensor, pixels, encoded_image
-            video_vae.close()
             del video_vae
             video_vae = None
             gc.collect()
@@ -324,10 +344,12 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 except Exception:
                     pass
             if video_vae is not None:
-                try:
-                    video_vae.close()
-                except Exception:
-                    pass
+                close_video_vae = getattr(video_vae, "close", None)
+                if callable(close_video_vae):
+                    try:
+                        close_video_vae()
+                    except Exception:
+                        pass
             del gemma_handle, audio_vae, video_vae
             del video_latent, audio_latent, sampled_video, sampled_audio, gguf_handle
             gc.collect()
