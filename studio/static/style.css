@@ -103,3 +103,7 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
   .system-metric { min-width: 0; }
   .system-metric strong { font-size: 11px; }
 }
+
+/* Keep the result placeholder and player mutually exclusive. */
+#video-empty[hidden], #result-video[hidden], #result-audio[hidden] { display: none !important; }
+#result-video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; }
