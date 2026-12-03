@@ -128,7 +128,7 @@ def tiled_scale_multidim(
 class StandaloneVideoVAE:
     """Loads active checkpoint weights onto CUDA and exposes Comfy-compatible I/O."""
 
-    def __init__(self, checkpoint_path: str, *, decode_tile: int = 8, encode_tile: int = 256):
+    def __init__(self, checkpoint_path: str, *, decode_tile: int = 8, encode_tile: int = 512):
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is required; CPU inference fallback is disabled.")
         self.path = Path(checkpoint_path).expanduser()
