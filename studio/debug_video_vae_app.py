@@ -91,6 +91,7 @@ def video_vae_load_diagnostic():
     swap_before = psutil.swap_memory()
     io_before = psutil.disk_io_counters()
     proc_io_before = process.io_counters()
+    process_rss_before = process.memory_info().rss
     cuda_alloc_before = torch.cuda.memory_allocated() if torch.cuda.is_available() else 0
     cuda_reserved_before = torch.cuda.memory_reserved() if torch.cuda.is_available() else 0
 
@@ -121,6 +122,10 @@ def video_vae_load_diagnostic():
         runtime = StandaloneVideoVAE(str(path), allow_tiled_fallback=False)
         torch.cuda.synchronize()
         load_seconds = time.perf_counter() - started
+        stop.set()
+        watcher.join(timeout=2)
+        process_rss_after_load = process.memory_info().rss
+        samples["max_process_rss"] = max(samples["max_process_rss"], process_rss_after_load)
 
         parameter_bytes = sum(p.numel() * p.element_size() for p in runtime.model.parameters())
         buffer_bytes = sum(b.numel() * b.element_size() for b in runtime.model.buffers())
@@ -139,9 +144,10 @@ def video_vae_load_diagnostic():
             "model_buffer_mb": round(buffer_bytes / 1024**2, 1),
             "model_total_cpu_weight_mb": round(model_bytes / 1024**2, 1),
             "load_seconds": round(load_seconds, 3),
-            "process_rss_before_mb": round(vm_before.total * 0 + process.memory_info().rss / 1024**2, 1),
+            "process_rss_before_mb": round(process_rss_before / 1024**2, 1),
+            "process_rss_after_load_mb": round(process_rss_after_load / 1024**2, 1),
             "process_rss_peak_mb": round(samples["max_process_rss"] / 1024**2, 1),
-            "process_rss_delta_peak_mb": round((samples["max_process_rss"] - proc_io_before.read_bytes * 0 - process.memory_info().rss) / 1024**2, 1),
+            "process_rss_delta_peak_mb": round((samples["max_process_rss"] - process_rss_before) / 1024**2, 1),
             "system_ram_total_mb": round(vm_before.total / 1024**2, 1),
             "system_ram_available_before_mb": round(vm_before.available / 1024**2, 1),
             "system_ram_available_min_mb": round(samples["min_system_available"] / 1024**2, 1),
