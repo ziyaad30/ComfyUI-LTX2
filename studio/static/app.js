@@ -124,8 +124,7 @@ function watchExistingJob(jobId) {
         window.activeJobPoll = null;
       } else if (job.status === "failed" || job.status === "cancelled") {
         addLog(job.error || (job.status === "cancelled" ? "Generation cancelled." : "Generation failed."), job.status === "failed" ? "error" : "muted");
-        byId("generate").disabled = false;
-        byId("cancel").disabled = true;
+        setJobControls(false);
         window.clearInterval(window.activeJobPoll);
         window.activeJobPoll = null;
       }
