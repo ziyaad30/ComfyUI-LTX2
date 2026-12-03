@@ -74,7 +74,7 @@ a{color:#9fc5ff}
 </style>
 </head>
 <body><div class="wrap">
-<h1>LTX-2 Video VAE · Debug Bench</h1>
+<h1>LTX-2 Video + Audio Mux · Debug Bench</h1>
 <p class="sub">Isolated reference test on port 5555. This does not start or modify the production Studio app.</p>
 <div class="panel">
 <label for="image">Reference image (PNG, JPG or WebP)</label>
@@ -83,8 +83,8 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<button id="run" onclick="runEncode()">Run video writer test</button>
-<p class="note">Test 002: encode the image, then decode that latent back to video frames. Everything stays in memory; nothing is saved.</p>
+<button id="run" onclick="runEncode()">Run video + audio mux test</button>
+<p class="note">Test 004: encode/decode the image, repeat its decoded frame into a 1-second H.264 stream, and mux a synthetic 440 Hz AAC test tone. Everything stays in memory; nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
