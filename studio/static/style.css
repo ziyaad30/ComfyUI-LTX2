@@ -107,3 +107,44 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
 /* Keep the result placeholder and player mutually exclusive. */
 #video-empty[hidden], #result-video[hidden], #result-audio[hidden] { display: none !important; }
 #result-video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; }
+
+
+/* Desktop workspace: controls and configuration on the left, preview on the right. */
+@media (min-width: 851px) {
+  .workspace {
+    grid-template-columns: minmax(340px, 0.82fr) minmax(420px, 1.18fr);
+    grid-template-areas:
+      "generation output"
+      "progress output"
+      "configuration output";
+    align-items: start;
+  }
+  .generation-panel { grid-area: generation; }
+  .progress-panel { grid-area: progress; }
+  .model-panel { grid-area: configuration; }
+  .output-panel {
+    grid-area: output;
+    grid-column: auto;
+    width: 100%;
+    position: sticky;
+    top: 18px;
+  }
+  #video-empty, #result-video {
+    width: 100%;
+    max-width: 640px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  #result-video { max-height: 52vh; }
+}
+@media (max-width: 850px) {
+  .workspace {
+    grid-template-columns: 1fr;
+    grid-template-areas: none;
+  }
+  .generation-panel, .progress-panel, .model-panel, .output-panel {
+    grid-area: auto;
+    grid-column: auto;
+    position: static;
+  }
+}
