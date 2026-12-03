@@ -27,7 +27,7 @@ body{margin:0;padding:30px 18px}.wrap{max-width:780px;margin:auto}h1{font-size:2
 p{color:#9ba8b8;line-height:1.5}button{background:#d8e5f6;color:#17202c;border:0;border-radius:8px;padding:12px 18px;font-weight:700;cursor:pointer}
 button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;border-radius:8px;min-height:80px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
-</style></head><body><main class="wrap"><h1>LTX-2 Studio · Standalone AV Connector</h1>
+</style></head><body><main class="wrap"><h1>LTX-2 Studio · Standalone Runtime & Generation</h1>
 <p>Port 5555. Loads both real AV connector weight sets, executes the standalone connector on CUDA, and verifies clean imports without ComfyUI. Also retains sampler parity checks. No output files are written.</p>
 <section class="panel"><button id="run" onclick="runTest()">Run Test 015 · Runtime lifecycle parity</button>
 <p class="note">Existing import, connector and primitive parity suite.</p></section>
@@ -478,7 +478,6 @@ def _run_full_generation_test(mode: str):
 
         runner._save_video = capture_video
 
-        patches_applied = False
         if mode == "i2v":
             from PIL import Image
             image_open_original = Image.open
@@ -501,7 +500,6 @@ def _run_full_generation_test(mode: str):
 
             Path.is_file = patched_is_file
             Image.open = patched_image_open
-            patches_applied = True
 
         payload = {
             "prompt": "A small red paper boat drifting across a calm pond, gentle ripples, natural daylight.",
@@ -558,7 +556,7 @@ def _run_full_generation_test(mode: str):
                 "Decoding audio" in event["label"] for event in progress_events
             ),
             "video_vae_decode_stage_completed": any(
-                "video VAE" in event["label"] for event in progress_events
+                "video vae" in event["label"].lower() for event in progress_events
             ),
             "generation_did_not_import_comfy_modules": not (
                 {
