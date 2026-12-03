@@ -27,15 +27,15 @@ body{margin:0;padding:30px 18px}.wrap{max-width:780px;margin:auto}h1{font-size:2
 p{color:#9ba8b8;line-height:1.5}button{background:#d8e5f6;color:#17202c;border:0;border-radius:8px;padding:12px 18px;font-weight:700;cursor:pointer}
 button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;border-radius:8px;min-height:80px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
-</style></head><body><main class="wrap"><h1>LTX-2 AV Sampler · Standalone Primitive Integration</h1>
-<p>Port 5555. Executes the sampler's actual patchify and mask helpers on CUDA tensors and compares them with installed ComfyUI references. Also verifies timestep embedding imports. No model loading, generation, or disk writes.</p>
-<section class="panel"><button id="run" onclick="runTest()">Test 006 · Full Studio ComfyUI independence</button>
+</style></head><body><main class="wrap"><h1>LTX-2 Studio · Standalone AV Connector</h1>
+<p>Port 5555. Loads both real AV connector weight sets, executes the standalone connector on CUDA, and verifies clean imports without ComfyUI. Also retains sampler parity checks. No output files are written.</p>
+<section class="panel"><button id="run" onclick="runTest()">Test 009 · Standalone AV text connector</button>
 <p class="note">CUDA required. Uses deterministic tensors and validates production sampler source imports.</p></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
-let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running sampler parity…";r.textContent="Loading sampler helpers and CUDA reference tensors…";
+let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running standalone connector and parity tests…";r.textContent="Loading AV connector checkpoint and CUDA test tensors…";
 try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
-catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 006 · Full Studio ComfyUI independence";}}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 009 · Standalone AV text connector";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -78,7 +78,7 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-COMFY-INDEPENDENCE-008"
+    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-009"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -136,6 +136,7 @@ print("LTX2_IMPORT_SMOKE_JSON=" + json.dumps({
     "engine_imported": True,
     "i2v_engine_imported": True,
     "sampler_imported": sampler.__name__,
+    "connectors_imported": __import__("_ltx2_studio_core.connectors", fromlist=["encode_av_contexts"]).__name__,
     "runtime_imported": runtime.__name__,
     "comfy_modules_loaded": loaded_comfy,
     "comfy_root_on_sys_path": any(str(Path(p).resolve()).casefold() == str(Path(sys.argv[1]).resolve()).casefold() for p in sys.path if p),
@@ -174,6 +175,9 @@ if loaded_comfy:
         checks = {
             "production_engines_import_without_comfyui": import_report["engine_imported"] and import_report["i2v_engine_imported"],
             "production_sampler_and_runtime_import_without_comfyui": bool(import_report["sampler_imported"] and import_report["runtime_imported"]),
+            "standalone_connector_imports_without_comfyui": bool(import_report.get("connectors_imported")),
+            "connectors_source_has_no_comfy_dependencies": "comfy." not in (REPO_ROOT / "connectors.py").read_text(encoding="utf-8"),
+            "connector_implementation_has_no_comfy_dependencies": "comfy." not in (ROOT / "standalone_runtime" / "embeddings_connector.py").read_text(encoding="utf-8"),
             "no_comfy_modules_loaded_in_clean_process": not import_report["comfy_modules_loaded"],
             "comfy_root_not_added_to_production_sys_path": not import_report["comfy_root_on_sys_path"],
             "intermediate_device_matches_comfy_policy": actual_intermediate == expected_intermediate,
@@ -212,6 +216,39 @@ if loaded_comfy:
             "i2v_closes_temporary_audio_vae": "audio_vae.close()\n            del audio_vae" in i2v_source,
             "engines_use_standalone_intermediate_device": "intermediate_device()" in engine_source and "intermediate_device()" in i2v_source,
         }
+        # Exercise both production AV connectors with the real checkpoint, not random weights.
+        import importlib
+        from app import load_settings
+        connector_module = importlib.import_module("_ltx2_studio_core.connectors")
+        connector_settings = load_settings()
+        connector_path = str(Path(connector_settings["connector_path"]).expanduser())
+        if not Path(connector_path).is_file():
+            raise FileNotFoundError(f"Configured connector checkpoint not found: {connector_path}")
+        test_features = torch.randn((1, 3, 3840), dtype=torch.bfloat16, device="cpu")
+        test_mask = torch.ones((1, 3), dtype=torch.bool, device="cpu")
+        connector_reports = {}
+        for modality, prefix in (
+            ("video", connector_module.VIDEO_PREFIX),
+            ("audio", connector_module.AUDIO_PREFIX),
+        ):
+            connector_model = connector_module._load_one_connector(connector_path, prefix)
+            encoded, encoded_mask = connector_module._run_one_connector(
+                connector_model, test_features, test_mask
+            )
+            if encoded.shape != (1, 1024, 3840):
+                raise RuntimeError(f"{modality} connector returned unexpected shape {tuple(encoded.shape)}")
+            if encoded_mask.shape != (1, 1024) or not torch.isfinite(encoded).all():
+                raise RuntimeError(f"{modality} connector returned invalid mask or non-finite output")
+            connector_reports[modality] = {
+                "output_shape": list(encoded.shape),
+                "mask_shape": list(encoded_mask.shape),
+                "dtype": str(encoded.dtype),
+                "finite": True,
+            }
+            del connector_model, encoded, encoded_mask
+        checks["video_connector_real_checkpoint_forward_pass"] = "video" in connector_reports
+        checks["audio_connector_real_checkpoint_forward_pass"] = "audio" in connector_reports
+
         device = "cuda"
         gen = torch.Generator(device=device).manual_seed(5501)
         video = torch.randn((1, 128, 2, 16, 24), generator=gen, device=device)
@@ -277,6 +314,7 @@ if loaded_comfy:
             "backend": "Standalone Studio lifecycle + AV sampler parity vs installed ComfyUI references",
             "comfyui_root": str(comfy_root),
             "clean_process_import_smoke": import_report,
+            "standalone_connector_forward": connector_reports,
             "intermediate_device": str(actual_intermediate),
             "comfy_intermediate_device": str(expected_intermediate),
             "comfy_registered_models": registered_comfy_models,
