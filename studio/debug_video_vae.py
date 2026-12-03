@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import io
 import sys
 import time
 from pathlib import Path
 
 
-TEST_ID = "VIDEO-VAE-REF-002"
+TEST_ID = "VIDEO-WRITER-003"
 
 
 def encode_reference_image(
@@ -36,7 +37,7 @@ def encode_reference_image(
     import comfy.sd
     import comfy.utils
 
-    vae = state_dict = encoded = latent_float = decoded = decoded_float = None
+    vae = state_dict = encoded = latent_float = decoded = decoded_float = mp4_bytes = None
     pixels = image_tensor = rgb = None
     try:
         vae_path = Path(settings["video_vae_path"]).expanduser()
@@ -105,12 +106,46 @@ def encode_reference_image(
         if decoded.ndim != 5 or decoded.shape[-1] not in (3, 4):
             raise RuntimeError(f"Unexpected decoded video shape: {tuple(decoded.shape)}")
 
-        latent_float = encoded.detach().float()
+        import av
         decoded_float = decoded.detach().float()
+        video_frames = decoded_float[0]
+        frame_count, frame_height, frame_width, _ = video_frames.shape
+        rgb_frames = video_frames.clamp(0.0, 1.0).mul(255.0).round().to(device="cpu", dtype=torch.uint8).numpy()
+        mp4_buffer = io.BytesIO()
+        mux_started = time.perf_counter()
+        container = av.open(mp4_buffer, mode="w", format="mp4")
+        try:
+            stream = container.add_stream("libx264", rate=24)
+            stream.width = int(frame_width)
+            stream.height = int(frame_height)
+            stream.pix_fmt = "yuv420p"
+            stream.options = {"crf": "18", "preset": "ultrafast"}
+            for rgb_frame in rgb_frames:
+                frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb_frame), format="rgb24")
+                for packet in stream.encode(frame):
+                    container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+        finally:
+            container.close()
+        mp4_bytes = mp4_buffer.getvalue()
+        mux_elapsed = time.perf_counter() - mux_started
+        if len(mp4_bytes) < 128 or mp4_bytes[4:8] != b"ftyp":
+            raise RuntimeError("In-memory MP4 writer produced an invalid MP4 container.")
+        latent_float = encoded.detach().float()
         cuda_after = torch.cuda.memory_allocated(0)
         report = {
             "test_id": TEST_ID,
-            "result": "REFERENCE_ENCODE_DECODE_PASS",
+            "result": "VIDEO_WRITER_IN_MEMORY_PASS",
+            "writer": "PyAV/libx264",
+            "container": "MP4",
+            "video_codec": "h264",
+            "frame_rate": 24,
+            "frame_count": int(frame_count),
+            "video_size": [int(frame_width), int(frame_height)],
+            "mp4_bytes": len(mp4_bytes),
+            "mp4_sha256": hashlib.sha256(mp4_bytes).hexdigest(),
+            "mux_elapsed_seconds": round(mux_elapsed, 3),
             "backend": "ComfyUI VAE reference (temporary baseline only)",
             "source_image_size": source_size,
             "requested_output_size": [width, height],
@@ -141,6 +176,7 @@ def encode_reference_image(
             "cuda_allocated_before_mb": round(cuda_before / 1048576, 1),
             "cuda_allocated_after_mb": round(cuda_after / 1048576, 1),
             "checkpoint": str(vae_path),
+            "_preview_mp4_bytes": mp4_bytes,
         }
         return report
     finally:
