@@ -27,19 +27,19 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;
 <h1>LTX-2 Video VAE · Load diagnostics</h1>
 <p class="sub">Isolated debug process on port 5556. Loads the standalone Video VAE, samples Windows RAM / paging / disk I/O while loading, records the model's CPU weight footprint, then closes it. No encode/decode, no output files, and no production app changes.</p>
 <section class="panel">
-<button id="run" onclick="runTest()">Test 001 · Measure standalone load</button>
+<button id="run" onclick="runTest(1)">Test 001 · FP32 host baseline</button> <button id="run2" onclick="runTest(2)">Test 002 · BF16 host storage</button>
 <p class="note">Uses the video_vae_path from studio/settings.json (or the standard ComfyUI model path). Keep other heavy workloads idle during the test if possible.</p>
 </section>
 <section class="panel"><div class="head"><strong>Diagnostic report</strong><button onclick="copyAll()">Copy all</button></div>
 <pre id="report">Ready. Run Test 001.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";
-async function runTest(){
- const button=document.getElementById("run"),report=document.getElementById("report");
+async function runTest(test){
+ const button=document.getElementById(test===1?"run":"run2"),report=document.getElementById("report");
  button.disabled=true;button.textContent="Measuring load…";report.textContent="Sampling system RAM, pagefile and disk I/O while loading the standalone Video VAE…";
- try{const response=await fetch("/api/video-vae-load-diagnostic",{method:"POST"});const payload=await response.json();fullReport=JSON.stringify(payload,null,2);report.textContent=fullReport;}
+ try{const response=await fetch("/api/video-vae-load-diagnostic/"+test,{method:"POST"});const payload=await response.json();fullReport=JSON.stringify(payload,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
- finally{button.disabled=false;button.textContent="Test 001 · Measure standalone load";}
+ finally{button.disabled=false;button.textContent=test===1?"Test 001 · FP32 host baseline":"Test 002 · BF16 host storage";}
 }
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
@@ -74,14 +74,16 @@ def health():
     })
 
 
-@app.post("/api/video-vae-load-diagnostic")
-def video_vae_load_diagnostic():
+@app.post("/api/video-vae-load-diagnostic/<int:test>")
+def video_vae_load_diagnostic(test: int):
     import gc
     import psutil
     import torch
     from standalone_video_vae.runtime import StandaloneVideoVAE
 
-    test_id = "LTX2-VIDEO-VAE-LOAD-DIAGNOSTIC-001"
+    if test not in (1, 2):
+        return jsonify({"result": "FAIL", "error": "Unknown test number."}), 404
+    test_id = f"LTX2-VIDEO-VAE-LOAD-DIAGNOSTIC-{test:03d}"
     path = Path(load_settings()["video_vae_path"]).expanduser()
     if not path.is_file():
         return jsonify({"test_id": test_id, "result": "FAIL", "error": f"Checkpoint not found: {path}"}), 400
@@ -119,7 +121,7 @@ def video_vae_load_diagnostic():
     watcher = threading.Thread(target=monitor, name="video-vae-load-monitor", daemon=True)
     watcher.start()
     try:
-        runtime = StandaloneVideoVAE(str(path), allow_tiled_fallback=False)
+        runtime = StandaloneVideoVAE(str(path), allow_tiled_fallback=False, **({"cpu_storage_dtype": torch.bfloat16} if test == 2 else {}))
         torch.cuda.synchronize()
         load_seconds = time.perf_counter() - started
         stop.set()
@@ -134,6 +136,7 @@ def video_vae_load_diagnostic():
             "test_id": test_id,
             "result": "PASS",
             "backend": "StandaloneVideoVAE constructor only (no encode/decode)",
+            "host_storage_dtype": str(runtime.cpu_storage_dtype),
             "checkpoint": str(path),
             "checkpoint_size_mb": round(path.stat().st_size / 1024**2, 1),
             "compute_dtype": str(runtime.dtype),
