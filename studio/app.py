@@ -39,11 +39,26 @@ def load_settings() -> dict[str, Any]:
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                settings.update({
+                saved = {
                     key: str(value).strip()
                     for key, value in data.items()
                     if key in DEFAULT_SETTINGS and value is not None and str(value).strip()
-                })
+                }
+                previous_default_paths = {
+                    "gemma_model_path": str(
+                        Path(DEFAULT_SETTINGS["comfyui_root"])
+                        / "models" / "text_encoders" / "gemma-3-12b-it-Q3_K_S.gguf"
+                    ),
+                    "connector_path": str(
+                        Path(DEFAULT_SETTINGS["comfyui_root"])
+                        / "models" / "text_encoders"
+                        / "ltx-2-19b-embeddings_connector_distill_bf16.safetensors"
+                    ),
+                }
+                for key, old_path in previous_default_paths.items():
+                    if saved.get(key, "").casefold() == old_path.casefold():
+                        saved[key] = DEFAULT_SETTINGS[key]
+                settings.update(saved)
         except (OSError, json.JSONDecodeError):
             pass
     return settings
