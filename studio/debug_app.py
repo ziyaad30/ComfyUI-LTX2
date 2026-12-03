@@ -153,6 +153,7 @@ def encode():
     image.save(image_path)
 
     try:
+        configure_comfy_imports()
         from debug_video_vae import encode_reference_image
         report = encode_reference_image(
             image_path=image_path,
