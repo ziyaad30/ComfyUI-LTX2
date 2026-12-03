@@ -91,7 +91,7 @@ def i2v_conditioning_test():
     from standalone_runtime.primitives import common_upscale
     from standalone_video_vae.runtime import StandaloneVideoVAE
 
-    test_id = "LTX2-I2V-STANDALONE-CONDITIONING-001"
+    test_id = "LTX2-I2V-STANDALONE-CONDITIONING-002"
     started = time.perf_counter()
     runtime = None
     try:
@@ -110,7 +110,14 @@ def i2v_conditioning_test():
 
         comfy_root = configure_comfy()
         import comfy.model_management
-        import comfy.utils
+        production_source = (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
+        production_resize_standalone = (
+            "from standalone_runtime.primitives import common_upscale" in production_source
+            and "pixels = common_upscale(" in production_source
+            and "comfy.utils" not in production_source
+        )
+        if not production_resize_standalone:
+            raise RuntimeError("Production I2V engine is not using the standalone resize primitive.")
 
         checkpoint = load_video_vae_path()
         if not checkpoint.is_file():
@@ -161,6 +168,7 @@ def i2v_conditioning_test():
         expected_samples_shape = [1, 128, 7, 16, 24]
         expected_mask_shape = [1, 1, 7, 1, 1]
         checks = {
+            "production_i2v_uses_standalone_resize": production_resize_standalone,
             "resize_matches_comfy_within_1e-6": resize_max_abs <= 1e-6,
             "encoded_latent_finite": bool(torch.isfinite(encoded_image).all().item()),
             "latent_template_shape_correct": list(latent_samples.shape) == expected_samples_shape,
@@ -178,7 +186,7 @@ def i2v_conditioning_test():
         report = {
             "test_id": test_id,
             "result": "PASS",
-            "backend": "Production-shaped I2V reference conditioning with standalone primitives and Video VAE",
+            "backend": "Production I2V standalone resize + reference conditioning and Video VAE",
             "comfyui_root": str(comfy_root),
             "checkpoint": str(checkpoint),
             "device": torch.cuda.get_device_name(0),
