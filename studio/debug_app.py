@@ -90,16 +90,38 @@ a{color:#9fc5ff}
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
 <script>
+let latestReportText="";
+function displayReport(payload){
+ latestReportText=JSON.stringify(payload,null,2);
+ let shown=payload;
+ if(payload && payload.test_id==="LTX2-VAE-CHECKPOINT-INSPECT-006"){
+  shown={};
+  for(const key of ["test_id","result","checkpoint","tensor_count","parameter_count","dtype_counts","top_level_key_groups","cuda_device","cuda_total_vram_mb","elapsed_seconds","error"]){
+   if(payload[key]!==undefined)shown[key]=payload[key];
+  }
+ }else if(payload && typeof payload==="object"){
+  shown={...payload};
+  delete shown.traceback;
+  for(const [key,value] of Object.entries(shown)){
+   if(Array.isArray(value)&&value.length>8)shown[key]=value.slice(0,8).concat(["… "+(value.length-8)+" more"]);
+   else if(value&&typeof value==="object"&&!Array.isArray(value)){
+    const entries=Object.entries(value);
+    if(entries.length>10)shown[key]=Object.fromEntries(entries.slice(0,10));
+   }
+  }
+ }
+ document.getElementById("result").textContent=JSON.stringify(shown,null,2);
+}
 async function inspectCheckpoint(){
  const button=document.getElementById("inspect");
  const result=document.getElementById("result");
  button.disabled=true;button.textContent="Inspecting checkpoint…";
- result.textContent="Reading safetensors header and tensor metadata. No model weights are loaded…";
+ result.textContent="Inspecting checkpoint…";
  try{
   const response=await fetch("/api/checkpoint-inspect",{method:"POST"});
   const payload=await response.json();
-  result.textContent=JSON.stringify(payload,null,2);
- }catch(error){result.textContent=String(error);}
+  displayReport(payload);
+ }catch(error){displayReport({error:String(error)});}
  finally{button.disabled=false;button.textContent="Run Test 006 · Inspect VAE checkpoint";}
 }
 async function runEncode(){
@@ -115,7 +137,7 @@ async function runEncode(){
  try{
   const response=await fetch("/api/encode",{method:"POST",body:data});
   const payload=await response.json();
-  result.textContent=JSON.stringify(payload,null,2);
+  displayReport(payload);
   const preview=document.getElementById("preview");
   if(payload.preview_url){preview.src=payload.preview_url;preview.style.display="block";}
   else{preview.removeAttribute("src");preview.style.display="none";}
@@ -123,7 +145,7 @@ async function runEncode(){
  finally{button.disabled=false;button.textContent="Run MP4 round-trip test";}
 }
 async function copyReport(){
- const reportText=document.getElementById("result").textContent;
+ const reportText=latestReportText||document.getElementById("result").textContent;
  const status=document.getElementById("copyStatus");
  try{await navigator.clipboard.writeText(reportText);status.textContent="Report copied.";}
  catch(error){
