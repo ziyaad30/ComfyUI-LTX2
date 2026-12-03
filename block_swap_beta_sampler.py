@@ -483,7 +483,7 @@ def _rope(coords, dim, heads, max_pos):
 
 
 def _adaln(weights, prefix, t, width, count, multiplier=1000.0):
-    from comfy.ldm.lightricks.model import get_timestep_embedding
+    from .studio.standalone_runtime.primitives import get_timestep_embedding
     b = t.shape[0]
     t = t.reshape(b, -1) * multiplier
     emb = get_timestep_embedding(t.flatten(), 256, flip_sin_to_cos=True,
@@ -533,14 +533,14 @@ def _make_modulation(w, b, nv, na, t, video_timestep_values=None):
 
 
 def _patchify(video_latent,audio_latent,causal=False):
-    from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier,SymmetricPatchifier,latent_to_pixel_coords
+    from .studio.standalone_runtime.primitives import AudioPatchifier, SymmetricPatchifier, latent_to_pixel_coords
     vp=SymmetricPatchifier(1,start_end=True); vt,vc=vp.patchify(video_latent)
     vc=latent_to_pixel_coords(vc,(8,32,32),causal_fix=bool(causal))
     ap=AudioPatchifier(1,start_end=True); at,ac=ap.patchify(audio_latent)
     return vt,at,vc,ac
 
 def _final_stream(weights,hidden,prefix,table_name,projection_name,width,timestep):
-    from comfy.ldm.lightricks.model import get_timestep_embedding
+    from .studio.standalone_runtime.primitives import get_timestep_embedding
     ts=torch.full((hidden.shape[0],1),float(timestep)*1000.0,device="cuda",dtype=torch.float32)
     emb=get_timestep_embedding(ts.reshape(-1),256,flip_sin_to_cos=True,downscale_freq_shift=0.0,scale=1.0).to(device="cuda",dtype=torch.float32)
     h=weights.global_linear(f"{prefix}.emb.timestep_embedder.linear_1.weight",emb,256,width)
@@ -799,7 +799,7 @@ def _prepare_video_mask(video_template, samples):
         return None
     if not isinstance(raw_mask, torch.Tensor):
         raise TypeError("video_latent.noise_mask must be a tensor")
-    from comfy.utils import reshape_mask
+    from .studio.standalone_runtime.primitives import reshape_mask
     mask = reshape_mask(raw_mask, samples.shape).to(device="cuda", dtype=torch.float32)
     try:
         broadcast_shape = torch.broadcast_shapes(tuple(mask.shape), tuple(samples.shape))
@@ -895,7 +895,7 @@ def sample_block_swap(
     vpe=_rope(vcoords,VIDEO_DIM,32,[20,2048,2048]); ape=_rope(acoords,AUDIO_DIM,32,[20])
     vcross=_rope(vcoords[:,0:1]/float(frame_rate),64,32,[20]); across=_rope(acoords,64,32,[20])
     del vt,at,vc,ac,vcoords,acoords
-    from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier,SymmetricPatchifier
+    from .studio.standalone_runtime.primitives import AudioPatchifier, SymmetricPatchifier
     from comfy.utils import ProgressBar
     progress=ProgressBar(int(steps)*48)
     # This sampler streams GGUF blocks directly and does not call the native
@@ -928,7 +928,7 @@ def sample_block_swap(
                     model_vt.to(device="cuda", dtype=torch.float32).contiguous(),
                     128, VIDEO_DIM,
                 )
-                from comfy.ldm.lightricks.symmetric_patchifier import SymmetricPatchifier
+                from .studio.standalone_runtime.primitives import SymmetricPatchifier
                 mask_tokens, _ = SymmetricPatchifier(1, start_end=True).patchify(
                     video_mask[:, :1].contiguous()
                 )
