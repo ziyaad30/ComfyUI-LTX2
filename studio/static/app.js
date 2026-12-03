@@ -81,6 +81,65 @@ function setProgress(percent, label) {
   if (label) byId("progress-label").textContent = label;
 }
 
+function showJobResult(result) {
+  if (result && result.video_url) {
+    byId("result-video").src = result.video_url;
+    byId("result-video").hidden = false;
+    byId("video-empty").hidden = true;
+  }
+}
+
+function applyJobProgress(progress) {
+  if (!progress) return;
+  setProgress(progress.percent, progress.label);
+  if (progress.step) byId("metric-step").textContent = progress.step;
+  if (progress.block) byId("metric-block").textContent = progress.block;
+  if (progress.elapsed) byId("metric-time").textContent = progress.elapsed;
+}
+
+function watchExistingJob(jobId) {
+  window.activeJobId = jobId;
+  byId("generate").disabled = true;
+  byId("cancel").disabled = false;
+  byId("job-state").textContent = "RUNNING";
+  addLog("Connected to a generation already running in another browser session.");
+
+  const poll = async () => {
+    try {
+      const response = await fetch(`/api/jobs/${jobId}`, {cache: "no-store"});
+      if (!response.ok) throw new Error("Active generation is no longer available.");
+      const job = await response.json();
+      byId("job-state").textContent = job.status.toUpperCase();
+      applyJobProgress(job.progress);
+      if (job.status === "completed") {
+        setProgress(100, "Generation complete");
+        showJobResult(job.result);
+        addLog("Generation completed.", "success");
+        byId("generate").disabled = false;
+        byId("cancel").disabled = true;
+        window.clearInterval(window.activeJobPoll);
+        window.activeJobPoll = null;
+      } else if (job.status === "failed" || job.status === "cancelled") {
+        addLog(job.error || (job.status === "cancelled" ? "Generation cancelled." : "Generation failed."), job.status === "failed" ? "error" : "muted");
+        byId("generate").disabled = false;
+        byId("cancel").disabled = true;
+        window.clearInterval(window.activeJobPoll);
+        window.activeJobPoll = null;
+      }
+    } catch (error) {
+      addLog(error.message, "error");
+      byId("generate").disabled = false;
+      byId("cancel").disabled = true;
+      window.clearInterval(window.activeJobPoll);
+      window.activeJobPoll = null;
+    }
+  };
+
+  if (window.activeJobPoll) window.clearInterval(window.activeJobPoll);
+  poll();
+  window.activeJobPoll = window.setInterval(poll, 1000);
+}
+
 async function loadStatus() {
   const response = await fetch("/api/status");
   const data = await response.json();
@@ -88,10 +147,15 @@ async function loadStatus() {
   pill.textContent = data.engine_ready ? "Engine ready" : "UI ready · engine pending";
   pill.className = `status-pill ${data.engine_ready ? "status-ready" : "status-idle"}`;
   byId("engine-message").textContent = data.engine_message;
-  byId("generate").disabled = !data.engine_ready;
+  byId("generate").disabled = !data.engine_ready || Boolean(data.active_job);
   Object.entries(data.settings || {}).forEach(([key, value]) => {
     if (byId(key)) byId(key).value = value;
   });
+  if (data.active_job) {
+    watchExistingJob(data.active_job.id);
+    byId("job-state").textContent = data.active_job.status.toUpperCase();
+    applyJobProgress(data.active_job.progress);
+  }
 }
 
 async function saveSettings() {
