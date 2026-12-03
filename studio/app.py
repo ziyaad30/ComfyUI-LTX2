@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import json
+import threading
+import uuid
+from pathlib import Path
+from queue import Empty, Queue
+from typing import Any
+
+from flask import Flask, Response, jsonify, render_template, request
+
+from engine import LTX2StudioEngine
+
+ROOT = Path(__file__).resolve().parent
+SETTINGS_PATH = ROOT / "settings.json"
+
+app = Flask(__name__, template_folder="templates", static_folder="static")
+engine = LTX2StudioEngine()
+jobs: dict[str, dict[str, Any]] = {}
+job_events: dict[str, Queue] = {}
+jobs_lock = threading.Lock()
+
+
+def load_settings() -> dict[str, Any]:
+    if SETTINGS_PATH.is_file():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {
+        "comfyui_root": "",
+        "gguf_path": "",
+        "gemma_model_path": "",
+        "connector_path": "",
+        "vae_path": "",
+        "llama_cpp_path": "",
+    }
+
+
+def save_settings(data: dict[str, Any]) -> None:
+    SETTINGS_PATH.write_text(
+        json.dumps(data, indent=2),
+        encoding="utf-8",
+    )
+
+
+def publish(job_id: str, event: dict[str, Any]) -> None:
+    with jobs_lock:
+        queue = job_events.get(job_id)
+    if queue is not None:
+        queue.put(event)
+
+
+def run_job(job_id: str, payload: dict[str, Any]) -> None:
+    try:
+        with jobs_lock:
+            jobs[job_id]["status"] = "running"
+        publish(job_id, {"type": "status", "status": "running"})
+        result = engine.generate(
+            payload,
+            load_settings(),
+            lambda data: publish(job_id, {"type": "progress", **data}),
+        )
+        with jobs_lock:
+            jobs[job_id].update(status="completed", result=result)
+        publish(job_id, {"type": "complete", "result": result})
+    except Exception as exc:
+        message = f"{type(exc).__name__}: {exc}"
+        with jobs_lock:
+            jobs[job_id].update(status="failed", error=message)
+        publish(job_id, {"type": "error", "error": message})
+
+
+@app.get("/")
+def index():
+    return render_template("index.html")
+
+
+@app.get("/api/status")
+def api_status():
+    return jsonify({
+        "application": "LTX-2 Studio",
+        "engine_ready": engine.is_ready(),
+        "engine_message": engine.status_message(),
+        "settings": load_settings(),
+    })
+
+
+@app.post("/api/settings")
+def api_save_settings():
+    payload = request.get_json(silent=True) or {}
+    allowed = {
+        "comfyui_root",
+        "gguf_path",
+        "gemma_model_path",
+        "connector_path",
+        "vae_path",
+        "llama_cpp_path",
+    }
+    settings = {key: str(payload.get(key, "")).strip() for key in allowed}
+    save_settings(settings)
+    return jsonify({"saved": True, "settings": settings})
+
+
+@app.post("/api/generate")
+def api_generate():
+    if not engine.is_ready():
+        return jsonify({
+            "error": engine.status_message(),
+            "code": "engine_not_ready",
+        }), 503
+
+    payload = request.get_json(silent=True) or {}
+    prompt = str(payload.get("prompt", "")).strip()
+    if not prompt:
+        return jsonify({"error": "Enter a prompt first."}), 400
+
+    job_id = uuid.uuid4().hex
+    with jobs_lock:
+        jobs[job_id] = {"id": job_id, "status": "queued"}
+        job_events[job_id] = Queue()
+
+    worker = threading.Thread(
+        target=run_job,
+        args=(job_id, payload),
+        daemon=True,
+        name=f"ltx2-job-{job_id[:8]}",
+    )
+    worker.start()
+    return jsonify({"job_id": job_id, "status": "queued"})
+
+
+@app.get("/api/jobs/<job_id>")
+def api_job(job_id: str):
+    with jobs_lock:
+        job = jobs.get(job_id)
+    if job is None:
+        return jsonify({"error": "Unknown generation job."}), 404
+    return jsonify(job)
+
+
+@app.get("/api/jobs/<job_id>/events")
+def api_job_events(job_id: str):
+    with jobs_lock:
+        queue = job_events.get(job_id)
+    if queue is None:
+        return jsonify({"error": "Unknown generation job."}), 404
+
+    def stream():
+        while True:
+            try:
+                event = queue.get(timeout=20)
+                yield f"data: {json.dumps(event)}\n\n"
+                if event.get("type") in {"complete", "error"}:
+                    break
+            except Empty:
+                yield ": keep-alive\n\n"
+
+    return Response(
+        stream(),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=7860, threaded=True, debug=False)
