@@ -7,12 +7,13 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
 
-from flask import Flask, Response, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from engine import LTX2StudioEngine
 
 ROOT = Path(__file__).resolve().parent
 SETTINGS_PATH = ROOT / "settings.json"
+OUTPUT_DIR = ROOT / "outputs"
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 engine = LTX2StudioEngine()
@@ -97,7 +98,7 @@ def index():
 def api_status():
     return jsonify({
         "application": "LTX-2 Studio",
-        "engine_ready": engine.is_ready(),
+        "engine_ready": engine.is_ready(load_settings()),
         "engine_message": engine.status_message(),
         "settings": load_settings(),
     })
@@ -119,9 +120,14 @@ def api_save_settings():
     return jsonify({"saved": True, "settings": settings})
 
 
+@app.get("/outputs/<path:filename>")
+def api_output_file(filename: str):
+    return send_from_directory(OUTPUT_DIR, filename, conditional=True)
+
+
 @app.post("/api/generate")
 def api_generate():
-    if not engine.is_ready():
+    if not engine.is_ready(load_settings()):
         return jsonify({
             "error": engine.status_message(),
             "code": "engine_not_ready",
