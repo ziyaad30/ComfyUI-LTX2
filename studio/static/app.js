@@ -149,8 +149,9 @@ async function loadStatus() {
   pill.className = `status-pill ${data.engine_ready ? "status-ready" : "status-idle"}`;
   byId("engine-message").textContent = data.engine_message;
   window.engineReady = Boolean(data.engine_ready);
-  byId("generate").disabled = !window.engineReady || Boolean(data.active_job);
-  byId("i2v-generate").disabled = !window.engineReady || Boolean(data.active_job);
+  window.activeJobBusy = Boolean(data.active_job);
+  byId("generate").disabled = !window.engineReady || window.activeJobBusy;
+  byId("i2v-generate").disabled = !window.engineReady || window.activeJobBusy;
   Object.entries(data.settings || {}).forEach(([key, value]) => {
     if (byId(key)) byId(key).value = value;
   });
@@ -177,6 +178,7 @@ async function saveSettings() {
 }
 
 function setJobControls(running) {
+  window.activeJobBusy = running;
   byId("generate").disabled = running || !window.engineReady;
   byId("i2v-generate").disabled = running || !window.engineReady;
   byId("cancel").disabled = !running;
@@ -209,7 +211,7 @@ async function uploadReferenceImage(file) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Image upload failed.");
     window.i2vImagePath = data.image_path;
-    byId("i2v-generate").disabled = !window.engineReady;
+    byId("i2v-generate").disabled = !window.engineReady || window.activeJobBusy;
     addLog("Reference image uploaded: " + file.name, "success");
   } catch (error) {
     addLog(error.message, "error");
