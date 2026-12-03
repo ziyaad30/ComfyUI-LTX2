@@ -138,7 +138,7 @@ print(json.dumps({
     "sampler_imported": sampler.__name__,
     "runtime_imported": runtime.__name__,
     "comfy_modules_loaded": loaded_comfy,
-    "comfy_root_on_sys_path": any("ComfyUI" in str(p) for p in sys.path),
+    "comfy_root_on_sys_path": any(str(Path(p).resolve()).casefold() == str(Path(sys.argv[1]).resolve()).casefold() for p in sys.path if p),
 }))
 if loaded_comfy:
     raise SystemExit(3)
@@ -147,7 +147,7 @@ if loaded_comfy:
         clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
         clean_env.pop("LTX2_COMFY_ROOT", None)
         smoke = subprocess.run(
-            [sys.executable, "-c", import_script],
+            [sys.executable, "-c", import_script, str(comfy_root)],
             cwd=str(REPO_ROOT),
             env=clean_env,
             capture_output=True,
