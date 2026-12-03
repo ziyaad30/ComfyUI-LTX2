@@ -34,3 +34,12 @@ The sampler's AV math and the existing ComfyUI nodes are not modified by the Stu
 - Frame count must follow the LTX-2 temporal pattern: 1, 9, 17, 25, 33, 41, 49, etc.
 - The first generation loads model components and may take longer than subsequent generations.
 - Stop is cooperative at transformer-block boundaries. A VAE decode already in progress must finish before cancellation can complete.
+
+
+## Experimental Video VAE debug bench
+
+The production app remains untouched. To run the isolated reference encoder on port 5555:
+
+    python studio/debug_app.py
+
+Open http://127.0.0.1:5555. See [DEBUG_VIDEO_VAE.md](DEBUG_VIDEO_VAE.md) for the reference capture and attribution details. This first step records ComfyUI's current latent output so a Studio-owned encoder can be compared against it.
