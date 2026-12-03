@@ -1,1 +1,3 @@
 gguf>=0.13.0
+psutil>=5.9.0
+nvidia-ml-py>=12.0.0
