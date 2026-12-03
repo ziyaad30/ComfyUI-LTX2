@@ -9,7 +9,7 @@ import time
 import uuid
 import wave
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any, Callable
 
 log = logging.getLogger("LTX2Studio")
@@ -199,7 +199,7 @@ class LTX2StudioEngine:
         output_id = uuid.uuid4().hex
 
         package = self._core("gguf_mmap")
-        runtime_module = self._core("runtime_model")
+        runtime_module = self._core("studio.standalone_runtime.runtime_model")
         gemma_module = self._core("gemma_encoder")
         connector_module = self._core("connectors")
         conditioning_module = self._core("conditioning")
@@ -241,13 +241,11 @@ class LTX2StudioEngine:
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 1, "Mapping LTX-2 GGUF checkpoint")
             gguf_handle = package.LTX2GGUFHandle(str(Path(settings["gguf_path"]).expanduser()))
-            runtime_model = SimpleNamespace(
-                _ltx2_working_set_trimmer=runtime_module.LTX2WorkingSetTrimmer(interval=15)
-            )
+            runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
             native_runtime = runtime_module.LTX2NativeRuntime(
                 runtime_model,
                 gguf_handle,
-                "Studio runtime · mmap-backed GGUF · Beta AV block-swap sampler",
+                "Studio runtime · standalone mmap-backed GGUF · Beta AV block-swap sampler",
             )
 
             self._check_cancelled(cancel_event, cancelled_error)
