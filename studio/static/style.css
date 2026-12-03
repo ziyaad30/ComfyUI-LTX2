@@ -150,25 +150,23 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
 }
 
 
-/* Desktop: keep the full controls stack on the left and preview on the right. */
+/* Two-column dashboard: Create above Configuration; Live Activity above Result. */
 @media (min-width: 851px) {
   .workspace {
-    grid-template-columns: minmax(340px, 0.82fr) minmax(420px, 1.18fr);
+    grid-template-columns: minmax(320px, 1fr) minmax(340px, 1fr);
     grid-template-areas:
-      "generation output"
-      "progress output"
+      "generation progress"
       "configuration output";
     align-items: start;
   }
   .generation-panel { grid-area: generation; }
-  .progress-panel { grid-area: progress; }
   .model-panel { grid-area: configuration; grid-column: auto; }
+  .progress-panel { grid-area: progress; }
   .output-panel {
     grid-area: output;
     grid-column: auto;
-    width: 100%;
-    position: sticky;
-    top: 18px;
+    position: static;
+    align-self: start;
   }
   #video-empty, #result-video {
     width: 100%;
@@ -183,9 +181,8 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
     grid-template-columns: 1fr;
     grid-template-areas: none;
   }
-  .generation-panel, .progress-panel, .model-panel, .output-panel {
+  .generation-panel, .model-panel, .progress-panel, .output-panel {
     grid-area: auto;
     grid-column: auto;
-    position: static;
   }
 }
