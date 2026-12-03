@@ -530,6 +530,11 @@ def _run_full_generation_test(mode: str):
         )
         torch.cuda.synchronize()
         after_files = {p.name for p in output_dir.iterdir() if p.is_file()} if output_dir.is_dir() else set()
+        engine_source = (ROOT / "engine.py").read_text(encoding="utf-8")
+        audio_geometry_offset = engine_source.find("audio_length =")
+        audio_vae_release_offset = engine_source.find("audio_vae.close()", audio_geometry_offset)
+        sampler_call_offset = engine_source.find("sampler_module.sample_block_swap(")
+        audio_decode_reload_offset = engine_source.find("audio_vae = self._load_vae(", sampler_call_offset)
         checks = {
             "production_engine_generate_completed": bool(result.get("video_url")),
             "production_video_saver_path_executed_in_memory": "video_shape" in captured,
@@ -556,13 +561,11 @@ def _run_full_generation_test(mode: str):
                 "Decoding audio" in event["label"] for event in progress_events
             ),
             "t2v_releases_audio_vae_before_sampler": (
-                "audio_vae.close()\\n            del audio_vae\\n            audio_vae = None\\n            collect_runtime_garbage()" in
-                (ROOT / "engine.py").read_text(encoding="utf-8")
+                audio_geometry_offset >= 0
+                and audio_geometry_offset < audio_vae_release_offset < sampler_call_offset
             ),
             "t2v_reloads_audio_vae_for_decode": (
-                'audio_vae = self._load_vae(' in
-                (ROOT / "engine.py").read_text(encoding="utf-8")
-                and 'audio=True,' in (ROOT / "engine.py").read_text(encoding="utf-8")
+                sampler_call_offset >= 0 and audio_decode_reload_offset > sampler_call_offset
             ),
             "video_vae_decode_stage_completed": any(
                 "video vae" in event["label"].lower() for event in progress_events
