@@ -75,7 +75,7 @@ def health():
 @app.post("/api/test")
 def run_test():
     import torch
-    test_id = "LTX2-SAMPLER-STANDALONE-PRIMITIVES-001"
+    test_id = "LTX2-SAMPLER-STANDALONE-ROPE-002"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -85,9 +85,21 @@ def run_test():
         from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier as ComfyAudioPatchifier
         from comfy.ldm.lightricks.symmetric_patchifier import SymmetricPatchifier as ComfyVideoPatchifier
         from comfy.ldm.lightricks.symmetric_patchifier import latent_to_pixel_coords as comfy_pixel_coords
-        from comfy.ldm.lightricks.model import get_timestep_embedding as comfy_timestep_embedding
+        from comfy.ldm.lightricks.model import (
+            get_timestep_embedding as comfy_timestep_embedding,
+            generate_freq_grid_np as comfy_generate_freq_grid_np,
+            generate_freqs as comfy_generate_freqs,
+            freqs_cis_matrix as comfy_freqs_cis_matrix,
+            apply_rotary_emb as comfy_apply_rotary_emb,
+        )
         from comfy.utils import reshape_mask as comfy_reshape_mask
         from standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
+        from standalone_runtime.rope import (
+            generate_freq_grid_np as standalone_generate_freq_grid_np,
+            generate_freqs as standalone_generate_freqs,
+            freqs_cis_matrix as standalone_freqs_cis_matrix,
+            apply_rotary_emb as standalone_apply_rotary_emb,
+        )
         sampler = _load_sampler()
         source = (REPO_ROOT / "block_swap_beta_sampler.py").read_text(encoding="utf-8")
         checks = {
@@ -99,6 +111,9 @@ def run_test():
             "sampler_no_longer_imports_comfy_timestep_embedding": "from comfy.ldm.lightricks.model import get_timestep_embedding" not in source,
             "sampler_no_longer_imports_comfy_progress_bar": "from comfy.utils import ProgressBar" not in source and "progress.update_absolute" not in source,
             "sampler_keeps_native_progress_callback": "report_progress(si, bi + 1" in source,
+            "sampler_uses_standalone_rope_precompute": "from .studio.standalone_runtime.rope import (" in source,
+            "sampler_uses_standalone_rope_apply": "from .studio.standalone_runtime.rope import apply_rotary_emb" in source,
+            "sampler_no_longer_imports_comfy_rope": "comfy.ldm.lightricks.model" not in source,
         }
         device = "cuda"
         gen = torch.Generator(device=device).manual_seed(5501)
@@ -119,6 +134,25 @@ def run_test():
                                                           downscale_freq_shift=0.0, scale=1.0)
         expected_embedding = comfy_timestep_embedding(times, 256, flip_sin_to_cos=True,
                                                        downscale_freq_shift=0.0, scale=1.0)
+
+        # Exercise the same LTX RoPE layout and CUDA apply path as the sampler.
+        rope_coords = actual_vc.detach().to(device="cpu", dtype=torch.float32)
+        rope_indices = standalone_generate_freq_grid_np(10000.0, rope_coords.shape[1], 4096)
+        ref_indices = comfy_generate_freq_grid_np(10000.0, rope_coords.shape[1], 4096)
+        actual_freqs = standalone_generate_freqs(rope_indices, rope_coords, [20, 2048, 2048], False)
+        expected_freqs = comfy_generate_freqs(ref_indices, rope_coords, [20, 2048, 2048], False)
+        actual_matrix = standalone_freqs_cis_matrix(
+            actual_freqs, 4096 // 2 - actual_freqs.shape[-1], True, 32, torch.float32
+        )
+        expected_matrix = comfy_freqs_cis_matrix(
+            expected_freqs, 4096 // 2 - expected_freqs.shape[-1], True, 32, torch.float32
+        )
+        actual_rope = (actual_matrix[0].to(device), actual_matrix[1])
+        expected_rope = (expected_matrix[0].to(device), expected_matrix[1])
+        q = torch.randn((1, actual_v.shape[1], 4096), generator=gen, device=device)
+        actual_rotated = standalone_apply_rotary_emb(q, actual_rope)
+        expected_rotated = comfy_apply_rotary_emb(q, expected_rope)
+        sampler_rope = sampler._rope(rope_coords, 4096, 32, [20, 2048, 2048])
         torch.cuda.synchronize()
         diffs = {
             "video_patchify": float((actual_v.float() - ref_v.float()).abs().max().item()),
@@ -127,6 +161,11 @@ def run_test():
             "audio_coordinates": float((actual_ac.float() - ref_ac.float()).abs().max().item()),
             "mask_reshape": float((actual_mask.float() - expected_mask.float()).abs().max().item()),
             "timestep_embedding": float((actual_embedding.float() - expected_embedding.float()).abs().max().item()),
+            "rope_frequency_grid": float((rope_indices - ref_indices).abs().max().item()),
+            "rope_frequencies": float((actual_freqs - expected_freqs).abs().max().item()),
+            "rope_rotation_matrix": float((actual_matrix[0] - expected_matrix[0]).abs().max().item()),
+            "rope_apply": float((actual_rotated.float() - expected_rotated.float()).abs().max().item()),
+            "sampler_rope_builder": float((sampler_rope[0] - expected_rope[0]).abs().max().item()),
         }
         tolerance = 1e-6
         checks.update({f"{name}_within_tolerance": value <= tolerance for name, value in diffs.items()})
@@ -135,7 +174,7 @@ def run_test():
         return jsonify({
             "test_id": test_id,
             "result": "PASS",
-            "backend": "Actual block_swap_beta_sampler helpers vs installed ComfyUI references",
+            "backend": "Standalone AV sampler RoPE + utility primitives vs installed ComfyUI references",
             "comfyui_root": str(comfy_root),
             "device": torch.cuda.get_device_name(0),
             "numerical_tolerance": tolerance,
@@ -148,7 +187,7 @@ def run_test():
             "total_seconds": round(time.perf_counter() - started, 3),
         })
     except Exception as exc:
-        log.exception("Sampler primitive test failed")
+        log.exception("Sampler standalone RoPE test failed")
         return jsonify({"test_id": test_id, "result": "FAIL",
                         "error": f"{type(exc).__name__}: {exc}",
                         "disk_writes": False, "production_files_modified": False,
