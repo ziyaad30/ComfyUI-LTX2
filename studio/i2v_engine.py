@@ -14,27 +14,6 @@ from engine import LTX2StudioEngine
 class LTX2StudioI2VEngine(LTX2StudioEngine):
     """Isolated image-to-video path; T2V engine remains unchanged."""
 
-    @staticmethod
-    def _load_comfy_video_vae(path: str):
-        """Use ComfyUI's native VAE wrapper for final video decoding."""
-        import comfy.sd
-        import comfy.utils
-
-        state_dict, metadata = comfy.utils.load_torch_file(
-            path,
-            return_metadata=True,
-        )
-        vae = comfy.sd.VAE(sd=state_dict, metadata=metadata)
-        vae.throw_exception_if_invalid()
-        del state_dict
-        if vae.latent_channels != 128 or vae.latent_dim != 3:
-            raise RuntimeError(
-                "I2V reference encoder must be an LTX-2 video VAE "
-                f"(128 channels, 3D); got {vae.latent_channels} channels "
-                f"and latent rank {vae.latent_dim}."
-            )
-        return vae
-
     def generate(
         self,
         payload: dict[str, Any],
@@ -293,17 +272,18 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             torch.cuda.empty_cache()
 
             self._check_cancelled(cancel_event, cancelled_error)
-            self._report(progress, started, 91, "Decoding video with ComfyUI's native VAE wrapper")
-            # I2V keeps the proven ComfyUI VAE decode path. The standalone
-            # runtime currently requires the complete 2.3 GiB weight set on
-            # CUDA, while ComfyUI manages VAE placement and chunked I/O.
-            # This is NOT tiled decoding; it is the same normal VAE.decode()
-            # path used by the original working I2V implementation.
-            video_vae = self._load_comfy_video_vae(
-                str(Path(settings["video_vae_path"]).expanduser())
+            self._report(progress, started, 91, "Decoding video with standalone Video VAE")
+            # Both I2V reference encoding and final video decoding use the
+            # standalone VideoVAE runtime. Keep tiled fallback disabled:
+            # normal temporal chunked decode writes directly to a CPU buffer.
+            video_vae = StandaloneVideoVAE(
+                str(Path(settings["video_vae_path"]).expanduser()),
+                allow_tiled_fallback=False,
             )
             with torch.inference_mode():
                 video_images = video_vae.decode(sampled_video["samples"])
+            video_vae.close()
+            video_vae = None
             video_path = self._output_dir / f"{output_id}.mp4"
             self._save_video(
                 video_images,
@@ -313,10 +293,6 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 video_path,
             )
             del video_images
-            # ComfyUI's VAE wrapper has no close() method; release it by
-            # dropping the reference.
-            del video_vae
-            video_vae = None
             gc.collect()
             comfy.model_management.unload_all_models()
             comfy.model_management.soft_empty_cache()
