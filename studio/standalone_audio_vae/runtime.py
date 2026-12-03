@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Adapted from ComfyUI (https://github.com/Comfy-Org/ComfyUI), GPL-3.0.
+# Audio DSP helpers are adapted from TorchAudio and retain their BSD-2-Clause notice.
+from __future__ import annotations
+import json
+from pathlib import Path
+import torch
+from safetensors import safe_open
+from .audio_vae import AudioVAE
+
+class StandaloneAudioVAE:
+    """Standalone checkpoint loader and CUDA Audio VAE execution wrapper."""
+    def __init__(self, checkpoint: str, device: str = "cuda"):
+        if not torch.cuda.is_available():
+            raise RuntimeError("Standalone Audio VAE requires CUDA; CPU fallback is disabled.")
+        self.checkpoint = str(Path(checkpoint).expanduser())
+        self.device = torch.device(device)
+        if not Path(self.checkpoint).is_file():
+            raise FileNotFoundError(self.checkpoint)
+        with safe_open(self.checkpoint, framework="pt", device="cpu") as f:
+            metadata = f.metadata() or {}
+            config = metadata.get("config")
+            if not config:
+                raise RuntimeError("Audio VAE checkpoint is missing config metadata.")
+            model = AudioVAE(metadata)
+            state = {}
+            for key in f.keys():
+                if key.startswith("audio_vae."):
+                    state["autoencoder." + key[len("audio_vae."):]] = f.get_tensor(key)
+                elif key.startswith("vocoder."):
+                    state[key] = f.get_tensor(key)
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        if missing or unexpected:
+            raise RuntimeError(f"Audio VAE checkpoint mismatch: missing={len(missing)} unexpected={len(unexpected)}; first_missing={missing[:8]} first_unexpected={unexpected[:8]}")
+        del state
+        model.eval()
+        self.model = model.to(device=self.device, dtype=torch.float32)
+        self.closed = False
+
+    @torch.inference_mode()
+    def encode(self, waveform: torch.Tensor, sample_rate: int = 44100):
+        if self.closed: raise RuntimeError("Audio VAE is closed")
+        return self.model.encode(waveform.to(self.device), sample_rate=sample_rate)
+
+    @torch.inference_mode()
+    def decode(self, latents: torch.Tensor):
+        if self.closed: raise RuntimeError("Audio VAE is closed")
+        return self.model.decode(latents.to(self.device))
+
+    @property
+    def output_sample_rate(self):
+        return int(self.model.autoencoder.sampling_rate)
+
+    def close(self):
+        if not self.closed:
+            self.model.to("cpu")
+            del self.model
+            self.closed = True
+            if torch.cuda.is_available(): torch.cuda.empty_cache()
