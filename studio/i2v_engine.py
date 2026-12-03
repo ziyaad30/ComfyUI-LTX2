@@ -290,8 +290,13 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             torch.cuda.empty_cache()
 
             self._check_cancelled(cancel_event, cancelled_error)
-            self._report(progress, started, 91, "Loading and decoding video VAE")
-            video_vae = self._load_video_vae(
+            self._report(progress, started, 91, "Decoding video with ComfyUI's native VAE wrapper")
+            # I2V keeps the proven ComfyUI VAE decode path. The standalone
+            # runtime currently requires the complete 2.3 GiB weight set on
+            # CUDA, while ComfyUI manages VAE placement and chunked I/O.
+            # This is NOT tiled decoding; it is the same normal VAE.decode()
+            # path used by the original working I2V implementation.
+            video_vae = self._load_comfy_video_vae(
                 str(Path(settings["video_vae_path"]).expanduser())
             )
             with torch.inference_mode():
