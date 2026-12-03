@@ -77,8 +77,6 @@ class LTX2StudioEngine:
 
         import av
         import comfy.model_management
-        import comfy.sd
-        import comfy.utils
         import gguf
         import safetensors
 
