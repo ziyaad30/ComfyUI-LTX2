@@ -3,7 +3,7 @@ const byId = (id) => document.getElementById(id);
 const INPUT_STORAGE_KEY = "ltx2-studio:last-inputs:v1";
 const PERSISTED_INPUTS = [
   "prompt", "steps", "duration", "fps", "frames", "width", "height", "seed",
-  "comfyui_root", "gguf_path", "gemma_model_path", "connector_path",
+  "gguf_path", "gemma_model_path", "connector_path",
   "video_vae_path", "audio_vae_path",
   "i2v-prompt", "i2v-strength", "i2v-steps", "i2v-duration", "i2v-fps",
   "i2v-frames", "i2v-width", "i2v-height", "i2v-seed",
@@ -164,7 +164,7 @@ async function loadStatus() {
 
 async function saveSettings() {
   const keys = [
-    "comfyui_root", "gguf_path", "gemma_model_path",
+    "gguf_path", "gemma_model_path",
     "connector_path", "video_vae_path", "audio_vae_path",
   ];
   const settings = Object.fromEntries(keys.map((key) => [key, byId(key).value.trim()]));
