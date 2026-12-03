@@ -84,3 +84,22 @@ footer { text-align: center; color: #748195; font-size: 10px; padding: 20px 0 0;
 .cancel-button { border: 1px solid #75404a; border-radius: 10px; padding: 12px 16px; background: #35212a; color: #ff9ca5; font: inherit; font-weight: 700; cursor: pointer; }
 .cancel-button:disabled { opacity: .35; cursor: not-allowed; }
 @media (max-width: 520px) { .generation-actions { grid-template-columns: 1fr; } }
+
+
+/* Compact live system monitor */
+.system-monitor { display: flex; align-items: center; gap: 15px; padding: 0 12px; }
+.system-metric { display: flex; flex-direction: column; gap: 1px; min-width: 64px; }
+.system-metric span { color: var(--muted); font-size: 9px; letter-spacing: .8px; font-weight: 750; }
+.system-metric strong { color: #dce7f7; font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.field-hint { display: block; margin-top: 6px; color: var(--muted); font-size: 10px; }
+input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
+@media (max-width: 850px) {
+  .topbar { height: auto; min-height: 82px; flex-wrap: wrap; padding: 12px 0; }
+  .topbar-spacer { flex: 1 1 auto; }
+  .system-monitor { order: 4; width: 100%; justify-content: space-around; padding: 8px 0 0; border-top: 1px solid var(--border); }
+}
+@media (max-width: 520px) {
+  .system-monitor { gap: 8px; }
+  .system-metric { min-width: 0; }
+  .system-metric strong { font-size: 11px; }
+}
