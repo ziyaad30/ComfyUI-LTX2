@@ -124,10 +124,11 @@ class LTX2StudioEngine:
             raise RuntimeError("Video VAE must use the standalone Studio implementation.")
         runtime = self._core("studio.standalone_audio_vae.runtime")
         vae = runtime.StandaloneAudioVAE(path, device="cuda")
-        if vae.latent_channels != 8:
+        latent_channels = vae.latent_channels
+        if latent_channels != 8:
             vae.close()
             raise RuntimeError(
-                f"Audio VAE latent channels {vae.latent_channels}; expected 8."
+                f"Audio VAE latent channels {latent_channels}; expected 8."
             )
         if vae.latent_dim != 2:
             vae.close()
