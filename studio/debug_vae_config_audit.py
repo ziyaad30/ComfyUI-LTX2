@@ -75,7 +75,7 @@ EXPECTED_DECODER = [
     [
         "compress_all",
         {
-            "residual": true,
+            "residual": True,
             "multiplier": 2
         }
     ],
@@ -89,7 +89,7 @@ EXPECTED_DECODER = [
     [
         "compress_all",
         {
-            "residual": true,
+            "residual": True,
             "multiplier": 2
         }
     ],
@@ -103,7 +103,7 @@ EXPECTED_DECODER = [
     [
         "compress_all",
         {
-            "residual": true,
+            "residual": True,
             "multiplier": 2
         }
     ],
