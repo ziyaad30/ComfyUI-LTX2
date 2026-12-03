@@ -135,9 +135,10 @@ class StandaloneVideoVAE:
     crop_input = True
     not_video = False
 
-    def __init__(self, checkpoint_path: str):
+    def __init__(self, checkpoint_path: str, allow_tiled_fallback: bool = True):
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is required; CPU inference fallback is disabled.")
+        self.allow_tiled_fallback = bool(allow_tiled_fallback)
         self.path = Path(checkpoint_path).expanduser()
         if not self.path.is_file():
             raise FileNotFoundError(f"Video VAE checkpoint not found: {self.path}")
@@ -239,6 +240,8 @@ class StandaloneVideoVAE:
             import gc
             gc.collect()
             torch.cuda.empty_cache()
+            if not self.allow_tiled_fallback:
+                raise RuntimeError("Standalone VAE encode ran out of CUDA memory; tiled fallback is disabled for this test.")
 
         # Exact ComfyUI VAE.encode() OOM fallback: tile=256px, overlap=64px.
         def encode_tile(tile_pixels):
@@ -278,6 +281,8 @@ class StandaloneVideoVAE:
             import gc
             gc.collect()
             torch.cuda.empty_cache()
+            if not self.allow_tiled_fallback:
+                raise RuntimeError("Standalone VAE decode ran out of CUDA memory; tiled decoding is disabled for this test.")
 
             # Exact ComfyUI VAE.decode() 3D OOM fallback:
             # tile = 256 / spatial_compression(32) = 8 latent pixels;
