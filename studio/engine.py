@@ -206,7 +206,7 @@ class LTX2StudioEngine:
         }
         video = InputImpl.VideoFromComponents(
             Types.VideoComponents(
-                images=frames.unsqueeze(0),
+                images=frames,
                 audio=audio,
                 frame_rate=Fraction(str(float(frame_rate))).limit_denominator(1001),
             )
@@ -401,8 +401,6 @@ class LTX2StudioEngine:
             audio_waveform = audio_decoded.movedim(-1, 1).to(device="cpu")
             audio_sample_rate = int(audio_vae.first_stage_model.output_sample_rate)
             self._output_dir.mkdir(parents=True, exist_ok=True)
-            audio_path = self._output_dir / f"{output_id}.wav"
-            self._save_audio(audio_waveform, audio_sample_rate, audio_path)
             del audio_decoded, audio_vae
             audio_vae = None
             gc.collect()
