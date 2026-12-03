@@ -557,12 +557,89 @@ def _final_stream(weights,hidden,prefix,table_name,projection_name,width,timeste
 
 
 
-class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
-    """Beta-identical block math with the complete current block staged on CUDA."""
+class ReusableBlockStagingPool:
+    """Fixed per-projection CUDA storage reused as each transformer block is streamed."""
 
-    def __init__(self, reader, block_index):
+    def __init__(self):
+        self._slots = {}
+        self.allocations = 0
+        self.reuses = 0
+        self.reserved_bytes = 0
+
+    def _slot(self, key, shape, dtype):
+        shape = tuple(int(x) for x in shape)
+        slot = self._slots.get(key)
+        if slot is None:
+            tensor = torch.empty(shape, device="cuda", dtype=dtype)
+            self._slots[key] = (tensor, shape, dtype)
+            self.allocations += 1
+            self.reserved_bytes += tensor.numel() * tensor.element_size()
+            return tensor
+        tensor, old_shape, old_dtype = slot
+        if old_shape != shape or old_dtype != dtype:
+            raise RuntimeError(
+                f"Reusable staging slot {key}: layout changed from "
+                f"{old_shape}/{old_dtype} to {shape}/{dtype}"
+            )
+        self.reuses += 1
+        return tensor
+
+    @staticmethod
+    def _mapped_host_values(reader, name):
+        import warnings
+        info = reader.tensor_info(name)
+        kind = {"F32": 0, "BF16": 30}.get(info.ggml_type)
+        if kind is None:
+            raise ValueError(f"{name}: expected F32/BF16 staging source, got {info.ggml_type}")
+        mapped = np.asarray(reader.tensor_data(name))
+        if not mapped.flags.c_contiguous:
+            raise RuntimeError(f"{name}: mmap tensor storage is not C-contiguous")
+        raw = mapped.view(np.uint8).reshape(-1)
+        if raw.nbytes != info.nbytes:
+            raise RuntimeError(f"{name}: mmap byte view size mismatch")
+        values = np.frombuffer(raw, dtype=DENSE_TYPES[kind][1])
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+            host = torch.from_numpy(values)
+        if kind == 30:
+            host = host.view(torch.bfloat16)
+        return info, host
+
+    def dense(self, reader, name, shape, dtype=torch.float32):
+        info, host = self._mapped_host_values(reader, name)
+        target = self._slot(name.split(".", 1)[-1], shape, dtype)
+        source = host.reshape(tuple(shape))
+        target.copy_(source)
+        return target, info.nbytes
+
+    def quantized(self, reader, name):
+        import warnings
+        info = reader.tensor_info(name)
+        mapped = np.asarray(reader.tensor_data(name))
+        if not mapped.flags.c_contiguous:
+            raise RuntimeError(f"{name}: mmap tensor storage is not C-contiguous")
+        raw = mapped.view(np.uint8).reshape(-1)
+        if raw.nbytes != info.nbytes:
+            raise RuntimeError(f"{name}: mmap byte view size mismatch")
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+            host = torch.from_numpy(raw)
+        key = name.split(".", 1)[-1]
+        target = self._slot(key, (info.nbytes,), torch.uint8)
+        target.copy_(host)
+        return target, info.nbytes
+
+    def release(self):
+        self._slots.clear()
+        self.reserved_bytes = 0
+
+
+class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
+    """Beta-identical block math backed by reusable, fixed CUDA staging slots."""
+
+    def __init__(self, reader, block_index, staging_pool):
         super().__init__(reader, block_index)
-        from .quant_linear import LTX2DenseLinear, LTX2PackedKQuantLinear
+        self.staging_pool = staging_pool
         self._staged_linears = {}
         self._staged_vectors = {}
         self._staged_tables = {}
@@ -580,53 +657,51 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
             if len(info.shape) != 2 or name.rsplit(".", 1)[-2] in table_names:
                 continue
             bias_name = name[:-6] + "bias"
+            in_features, out_features = map(int, info.shape)
             if info.ggml_type in ("Q3_K", "Q5_K"):
-                layer = LTX2PackedKQuantLinear.from_handle(
-                    self.reader, name, device="cuda"
+                packed, weight_bytes = staging_pool.quantized(self.reader, name)
+                layer = LTX2PackedKQuantLinear(
+                    packed, in_features, out_features, info.ggml_type, name
                 )
-                bias_values, bias_dims, _ = _dense_array(self.reader, bias_name)
-                out_features = int(info.shape[1])
-                if tuple(bias_dims) != (out_features,):
-                    raise ValueError(f"{bias_name}: expected [{out_features}], got {list(bias_dims)}")
-                bias = bias_values.to(device="cuda", dtype=torch.float32)
-                self._staged_bytes += int(info.nbytes) + int(bias.numel() * bias.element_size())
-                self._staged_linears[name] = (layer, bias)
+                bias, bias_bytes = staging_pool.dense(
+                    self.reader, bias_name, (out_features,), torch.float32
+                )
             elif info.ggml_type in ("F32", "BF16"):
-                layer = LTX2DenseLinear.from_handle(
-                    self.reader, name, bias_name=bias_name, device="cuda"
+                target_dtype = torch.float32 if info.ggml_type == "F32" else torch.float16
+                weight, weight_bytes = staging_pool.dense(
+                    self.reader, name, (out_features, in_features), target_dtype
                 )
-                self._staged_bytes += int(info.nbytes)
-                if layer.bias is not None:
-                    self._staged_bytes += int(layer.bias.numel() * layer.bias.element_size())
-                self._staged_linears[name] = (layer, None)
+                bias, bias_bytes = staging_pool.dense(
+                    self.reader, bias_name, (out_features,), target_dtype
+                )
+                layer = LTX2DenseLinear(
+                    weight, name, in_features, out_features,
+                    info.ggml_type, bias=bias
+                )
             else:
                 raise ValueError(f"{name}: unsupported block weight type {info.ggml_type}")
+            self._staged_bytes += weight_bytes + bias_bytes
+            self._staged_linears[name] = (layer, bias if info.ggml_type in ("Q3_K", "Q5_K") else None)
 
         for name in self.entries:
             if not name.startswith(self.prefix) or not name.endswith(".weight"):
                 continue
             info = self.reader.tensor_info(name)
+            suffix = name.rsplit(".", 1)[-2]
             if len(info.shape) == 1:
-                values, dims, _ = _dense_array(self.reader, name)
-                if len(dims) != 1:
-                    raise ValueError(f"{name}: expected a vector")
-                staged = values.to(device="cuda", dtype=torch.float32)
+                width = int(info.shape[0])
+                staged, nbytes = staging_pool.dense(
+                    self.reader, name, (width,), torch.float32
+                )
                 self._staged_vectors[name] = staged
-                self._staged_bytes += int(staged.numel() * staged.element_size())
-            elif len(info.shape) == 2 and name.rsplit(".", 1)[-2] in table_names:
-                values, dims, _ = _dense_array(self.reader, name)
-                staged = values.reshape(int(dims[1]), int(dims[0])).to(
-                    device="cuda", dtype=torch.float32
+                self._staged_bytes += nbytes
+            elif len(info.shape) == 2 and suffix in table_names:
+                width, rows = map(int, info.shape)
+                staged, nbytes = staging_pool.dense(
+                    self.reader, name, (rows, width), torch.float32
                 )
                 self._staged_tables[name] = staged
-                self._staged_bytes += int(staged.numel() * staged.element_size())
-
-        for table_name in table_names:
-            name = self.prefix + table_name
-            values, dims, _ = _dense_array(self.reader, name)
-            staged = values.reshape(int(dims[1]), int(dims[0])).to(device="cuda", dtype=torch.float32)
-            self._staged_tables[name] = staged
-            self._staged_bytes += int(staged.numel() * staged.element_size())
+                self._staged_bytes += nbytes
 
         expected_linears = 28
         if len(self._staged_linears) != expected_linears:
@@ -678,6 +753,7 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
         self._staged_vectors.clear()
         self._staged_tables.clear()
         self._staged_bytes = 0
+
 
 def _make_noise(video_template,audio_template,seed):
     def valid(latent,label,rank,channels):
@@ -780,6 +856,7 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
         working_set_trimmer.interval = max(1, working_set_trim_interval)
         working_set_trimmer.completed = 0
         working_set_trimmer.trim_count = 0
+    staging_pool = ReusableBlockStagingPool()
     try:
         for si,(sigma,sigma_next) in enumerate(zip(sigmas[:-1],sigmas[1:])):
             step_started = time.perf_counter()
@@ -810,7 +887,7 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
             block_group_times = []
             block_group_started = time.perf_counter()
             for bi in range(48):
-                bw=BlockSwapGGUFBlockWeights(handle,bi)
+                bw=BlockSwapGGUFBlockWeights(handle,bi,staging_pool)
                 vo,ao=bw.forward(vo,ao,vctx,actx,mask,vpe,ape,vcross,across,modulation=modulation)
                 staged_block_bytes = bw.staged_bytes
                 bw.release()
@@ -871,8 +948,9 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
             )
     finally:
         del setup
+        staging_pool.release()
         gc.collect(); torch.cuda.empty_cache()
     elapsed=time.perf_counter()-started
     trim_count = 0 if working_set_trimmer is None or working_set_trim_interval == 0 else working_set_trimmer.trim_count
-    log.info("[LTX-2 NATIVE BLOCK-SWAP-01] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | I2V=%s | elapsed=%.1fs | Windows mmap trim interval=%d blocks | trims=%d | Beta-identical AV math; full current block staged per forward", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), video_mask is not None, elapsed, working_set_trim_interval, trim_count)
+    log.info("[LTX-2 NATIVE BLOCK-SWAP-01] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | I2V=%s | elapsed=%.1fs | Windows mmap trim interval=%d blocks | trims=%d | reusable CUDA staging slots=%d | pool=%.1f MiB | Beta-identical AV math", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), video_mask is not None, elapsed, working_set_trim_interval, trim_count, staging_pool.allocations, staging_pool.reserved_bytes / (1024 ** 2))
     return ({**video,"samples":vs},{**audio,"samples":as_})
