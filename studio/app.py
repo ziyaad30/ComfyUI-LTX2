@@ -24,7 +24,7 @@ jobs_lock = threading.Lock()
 
 DEFAULT_SETTINGS = {
     "comfyui_root": r"C:\Users\User\PycharmProjects\pythonProject",
-    "gguf_path": "",
+    "gguf_path": r"C:\Users\User\PycharmProjects\pythonProject\models\diffusion_models\ltx-2-19b-distilled-Q3_K_S.gguf",
     "gemma_model_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\gemma-3-12b-it-Q3_K_S.gguf",
     "connector_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\ltx-2-19b-embeddings_connector_distill_bf16.safetensors",
     "video_vae_path": "",
