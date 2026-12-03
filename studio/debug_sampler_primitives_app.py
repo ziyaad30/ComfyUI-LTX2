@@ -34,6 +34,9 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 <section class="panel"><strong>Real generation path · CUDA required</strong>
 <p class="note">Runs the production Studio engine at 64×64, 9 frames, 1 sampler step. Uses the configured GGUF, Gemma, AV connector and VAEs. Video saving is intercepted in memory; no output video is written.</p>
 <div style="display:flex;gap:10px;flex-wrap:wrap"><button onclick="runGeneration('t2v',this)">Test 016 · Full T2V</button><button onclick="runGeneration('i2v',this)">Test 017 · Full I2V</button></div></section>
+<section class="panel"><strong>Production app startup · no generation</strong>
+<p class="note">Imports the actual Flask app in a clean child process and smoke-tests its UI, static assets, status, generation guards, upload validation and I2V input validation. Does not load model weights or write files.</p>
+<button id="startup" onclick="runStartup()">Test 018 · App startup & API</button></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running standalone connector and parity tests…";r.textContent="Loading AV connector checkpoint and CUDA test tensors…";
@@ -41,6 +44,7 @@ try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();full
 catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Run Test 015 · Runtime lifecycle parity";}}
 async function runGeneration(mode,b){const r=document.getElementById("report");const buttons=[...document.querySelectorAll("button[onclick^='runGeneration']")];buttons.forEach(x=>x.disabled=true);b.textContent="Running full "+mode.toUpperCase()+" generation…";r.textContent="Loading configured models and executing the production Studio pipeline. This may take several minutes.";
 try{const x=await fetch("/api/test/generation/"+mode,{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}catch(e){fullReport=String(e);r.textContent=fullReport;}finally{buttons.forEach(x=>x.disabled=false);b.textContent=mode==="t2v"?"Test 016 · Full T2V":"Test 017 · Full I2V";}}
+async function runStartup(){const b=document.getElementById("startup"),r=document.getElementById("report");b.disabled=true;b.textContent="Testing production app startup…";r.textContent="Importing Flask app in a clean process and checking routes…";try{const x=await fetch("/api/test/startup",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 018 · App startup & API";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -645,6 +649,52 @@ def _run_full_generation_test(mode: str):
         if torch.cuda.is_available():
             gc.collect()
             torch.cuda.empty_cache()
+
+
+@app.post("/api/test/startup")
+def run_startup_smoke_test():
+    test_id = "LTX2-STUDIO-APP-STARTUP-API-018"
+    script = r'''
+import json, sys
+from pathlib import Path
+studio = Path.cwd() / "studio"
+sys.path.insert(0, str(studio))
+import app as production
+checks = {}
+client = production.app.test_client()
+response = client.get("/")
+checks["production_app_imported"] = production.app.name == "app"
+checks["home_route_ok"] = response.status_code == 200 and b"LTX-2 Studio" in response.data
+checks["javascript_asset_ok"] = client.get("/static/app.js").status_code == 200
+checks["stylesheet_asset_ok"] = client.get("/static/style.css").status_code == 200
+checks["status_route_ok"] = client.get("/api/status").status_code == 200
+checks["settings_route_present"] = "api_save_settings" in production.app.view_functions
+checks["upload_route_validation_ok"] = client.post("/api/upload-image").status_code == 400
+checks["unknown_job_route_ok"] = client.get("/api/jobs/not-a-real-job").status_code == 404
+production.engine.is_ready = lambda settings: False
+production.engine.status_message = lambda: "Smoke-test readiness guard"
+blocked = client.post("/api/generate", json={"mode":"t2v","prompt":"smoke test"})
+checks["generation_readiness_guard_ok"] = blocked.status_code == 503 and blocked.get_json().get("code") == "engine_not_ready"
+production.engine.is_ready = lambda settings: True
+i2v_bad = client.post("/api/generate", json={"mode":"i2v","prompt":"smoke test","image_path":str(studio / "not-an-upload.png")})
+checks["i2v_upload_guard_ok"] = i2v_bad.status_code == 400 and "Upload a reference image first" in i2v_bad.get_json().get("error","")
+checks["max_upload_size_configured"] = production.app.config.get("MAX_CONTENT_LENGTH") == 20 * 1024 * 1024
+print("LTX2_STARTUP_SMOKE_JSON=" + json.dumps({"checks":checks,"routes":sorted(str(rule) for rule in production.app.url_map.iter_rules()),"result":"PASS" if all(checks.values()) else "FAIL"}))
+if not all(checks.values()): raise SystemExit(2)
+'''
+    try:
+        completed = subprocess.run([sys.executable, "-c", script], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=45, env={**os.environ, "PYTHONDONTWRITEBYTECODE":"1"})
+        marker = "LTX2_STARTUP_SMOKE_JSON="
+        reports = [line.split(marker,1)[1] for line in completed.stdout.splitlines() if marker in line]
+        if not reports:
+            raise RuntimeError("Clean app startup smoke produced no report: " + (completed.stderr or completed.stdout)[-1600:])
+        report = json.loads(reports[-1])
+        report.update({"test_id":test_id,"disk_writes":False,"production_files_modified":False,"child_exit_code":completed.returncode})
+        report["result"] = "PASS" if completed.returncode == 0 and report.get("result") == "PASS" else "FAIL"
+        return jsonify(report), (200 if report["result"] == "PASS" else 500)
+    except Exception as exc:
+        log.exception("Production app startup smoke test failed")
+        return jsonify({"test_id":test_id,"result":"FAIL","error":f"{type(exc).__name__}: {exc}","disk_writes":False,"production_files_modified":False}), 500
 
 
 @app.post("/api/test/generation/<mode>")
