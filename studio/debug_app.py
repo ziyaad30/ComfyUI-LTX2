@@ -81,6 +81,7 @@ def _inspect_checkpoint(path: Path) -> dict:
         "tensor_count": len(keys),
         "metadata_keys": sorted(metadata.keys()),
         "metadata_config_present": "config" in metadata,
+        "metadata_values_omitted": True,
         "dtype_counts": dict(dtypes),
         "top_level_groups": dict(groups.most_common(12)),
         "sample_tensors": samples,
