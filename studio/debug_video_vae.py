@@ -9,7 +9,7 @@ from fractions import Fraction
 from pathlib import Path
 
 
-TEST_ID = "VIDEO-AUDIO-MUX-004"
+TEST_ID = "VIDEO-MP4-ROUNDTRIP-005"
 
 
 def encode_reference_image(
@@ -173,11 +173,43 @@ def encode_reference_image(
         mux_elapsed = time.perf_counter() - mux_started
         if len(mp4_bytes) < 128 or mp4_bytes[4:8] != b"ftyp":
             raise RuntimeError("In-memory MP4 writer produced an invalid MP4 container.")
+
+        # Re-open the finished MP4 from memory and decode both streams.
+        probe_started = time.perf_counter()
+        probe = av.open(io.BytesIO(mp4_bytes), mode="r", format="mp4")
+        try:
+            video_streams = [stream for stream in probe.streams if stream.type == "video"]
+            audio_streams = [stream for stream in probe.streams if stream.type == "audio"]
+            if len(video_streams) != 1 or len(audio_streams) != 1:
+                raise RuntimeError(
+                    f"Expected exactly one video and one audio stream; "
+                    f"found video={len(video_streams)}, audio={len(audio_streams)}"
+                )
+            probed_video_codec = video_streams[0].codec_context.name
+            probed_audio_codec = audio_streams[0].codec_context.name
+            decoded_video_frames = 0
+            decoded_audio_samples = 0
+            for decoded_frame in probe.decode(video=video_streams[0].index):
+                decoded_video_frames += 1
+            for decoded_frame in probe.decode(audio=audio_streams[0].index):
+                decoded_audio_samples += int(decoded_frame.samples)
+        finally:
+            probe.close()
+        probe_elapsed = time.perf_counter() - probe_started
+        if probed_video_codec != "h264" or probed_audio_codec != "aac":
+            raise RuntimeError(
+                f"Unexpected MP4 codecs: video={probed_video_codec}, audio={probed_audio_codec}"
+            )
+        if decoded_video_frames != output_frame_count or decoded_audio_samples <= 0:
+            raise RuntimeError(
+                f"MP4 round-trip decode failed: video_frames={decoded_video_frames}, "
+                f"audio_samples={decoded_audio_samples}"
+            )
         latent_float = encoded.detach().float()
         cuda_after = torch.cuda.memory_allocated(0)
         report = {
             "test_id": TEST_ID,
-            "result": "VIDEO_AUDIO_MUX_IN_MEMORY_PASS",
+            "result": "VIDEO_MP4_ROUNDTRIP_PASS",
             "writer": "PyAV/libx264 + AAC",
             "container": "MP4",
             "video_codec": "h264",
@@ -190,6 +222,11 @@ def encode_reference_image(
             "audio_samples": audio_chunk_count * audio_chunk_samples,
             "audio_duration_seconds": round((audio_chunk_count * audio_chunk_samples) / sample_rate, 3),
             "audio_test_tone_hz": audio_frequency_hz,
+            "roundtrip_video_codec": probed_video_codec,
+            "roundtrip_audio_codec": probed_audio_codec,
+            "roundtrip_decoded_video_frames": decoded_video_frames,
+            "roundtrip_decoded_audio_samples": decoded_audio_samples,
+            "roundtrip_probe_elapsed_seconds": round(probe_elapsed, 3),
             "video_size": [int(frame_width), int(frame_height)],
             "mp4_bytes": len(mp4_bytes),
             "mp4_sha256": hashlib.sha256(mp4_bytes).hexdigest(),
