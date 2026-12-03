@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 
-TEST_ID = "VIDEO-VAE-REF-001"
+TEST_ID = "VIDEO-VAE-REF-002"
 
 
 def encode_reference_image(
@@ -36,7 +36,7 @@ def encode_reference_image(
     import comfy.sd
     import comfy.utils
 
-    vae = state_dict = encoded = latent_float = None
+    vae = state_dict = encoded = latent_float = decoded = decoded_float = None
     pixels = image_tensor = rgb = None
     try:
         vae_path = Path(settings["video_vae_path"]).expanduser()
@@ -93,15 +93,24 @@ def encode_reference_image(
             encoded = vae.encode(pixels[:, :, :, :3])
 
         torch.cuda.synchronize()
-        elapsed = time.perf_counter() - started
+        encode_elapsed = time.perf_counter() - started
         if encoded.ndim != 5 or encoded.shape[1] != 128:
             raise RuntimeError(f"Unexpected encoded latent shape: {tuple(encoded.shape)}")
 
+        decode_started = time.perf_counter()
+        with torch.inference_mode():
+            decoded = vae.decode(encoded)
+        torch.cuda.synchronize()
+        decode_elapsed = time.perf_counter() - decode_started
+        if decoded.ndim != 5 or decoded.shape[-1] not in (3, 4):
+            raise RuntimeError(f"Unexpected decoded video shape: {tuple(decoded.shape)}")
+
         latent_float = encoded.detach().float()
+        decoded_float = decoded.detach().float()
         cuda_after = torch.cuda.memory_allocated(0)
         report = {
             "test_id": TEST_ID,
-            "result": "REFERENCE_ENCODE_PASS",
+            "result": "REFERENCE_ENCODE_DECODE_PASS",
             "backend": "ComfyUI VAE reference (temporary baseline only)",
             "source_image_size": source_size,
             "requested_output_size": [width, height],
@@ -113,6 +122,13 @@ def encode_reference_image(
             "latent_max": round(float(latent_float.max()), 7),
             "latent_mean": round(float(latent_float.mean()), 7),
             "latent_std": round(float(latent_float.std(unbiased=False)), 7),
+            "decoded_video_shape": list(decoded.shape),
+            "decoded_video_dtype": str(decoded.dtype),
+            "decoded_video_device": str(decoded.device),
+            "decoded_video_min": round(float(decoded_float.min()), 7),
+            "decoded_video_max": round(float(decoded_float.max()), 7),
+            "decoded_video_mean": round(float(decoded_float.mean()), 7),
+            "decoded_video_std": round(float(decoded_float.std(unbiased=False)), 7),
             "vae_class": f"{type(vae.first_stage_model).__module__}.{type(vae.first_stage_model).__name__}",
             "vae_dtype": str(getattr(vae, "vae_dtype", "unknown")),
             "latent_channels": int(vae.latent_channels),
@@ -120,14 +136,15 @@ def encode_reference_image(
             "downscale_index_formula": list(downscale),
             "scale_factor": float(getattr(vae, "scale_factor", 1.0)),
             "shift_factor": float(getattr(vae, "shift_factor", 0.0)),
-            "encode_elapsed_seconds": round(elapsed, 3),
+            "encode_elapsed_seconds": round(encode_elapsed, 3),
+            "decode_elapsed_seconds": round(decode_elapsed, 3),
             "cuda_allocated_before_mb": round(cuda_before / 1048576, 1),
             "cuda_allocated_after_mb": round(cuda_after / 1048576, 1),
             "checkpoint": str(vae_path),
         }
         return report
     finally:
-        vae = state_dict = encoded = latent_float = None
+        vae = state_dict = encoded = latent_float = decoded = decoded_float = None
         pixels = image_tensor = rgb = None
         gc.collect()
         try:
