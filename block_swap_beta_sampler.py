@@ -620,7 +620,7 @@ class ReusableBlockStagingPool:
 
     def dense(self, reader, name, shape, dtype=torch.float32):
         info, host = self._mapped_host_values(reader, name)
-        target = self._slot(name.split(".", 1)[-1], shape, dtype)
+        target = self._slot(".".join(name.split(".")[2:]), shape, dtype)
         source = host.reshape(tuple(shape))
         target.copy_(source)
         return target, info.nbytes
