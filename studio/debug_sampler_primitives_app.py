@@ -77,6 +77,7 @@ def health():
 @app.post("/api/test")
 def run_test():
     import ast
+    import importlib
     import torch
     test_id = "LTX2-STUDIO-STANDALONE-RUNTIME-MODEL-015"
     started = time.perf_counter()
