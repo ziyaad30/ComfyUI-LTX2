@@ -188,6 +188,11 @@ if loaded_comfy:
                 and 'self._core("studio.standalone_runtime.runtime_model")' in i2v_source
             ),
             "sampler_uses_standalone_runtime_model": "from .studio.standalone_runtime.runtime_model import LTX2NativeRuntime" in source,
+            "studio_does_not_import_legacy_comfy_runtime_model": (
+                "from .runtime_model import" not in source
+                and '_core("runtime_model")' not in engine_source
+                and '_core("runtime_model")' not in i2v_source
+            ),
             "sampler_runtime_class_identity_matches": (
                 sampler.LTX2NativeRuntime is importlib.import_module(
                     "_ltx2_studio_core.studio.standalone_runtime.runtime_model"
@@ -236,7 +241,6 @@ if loaded_comfy:
         }
         # Validate the standalone runtime container and block-trim callback without
         # forcing a Windows working-set trim during this isolated test.
-        import importlib
         standalone_runtime_model = importlib.import_module(
             "_ltx2_studio_core.studio.standalone_runtime.runtime_model"
         )
