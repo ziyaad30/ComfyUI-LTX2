@@ -214,22 +214,38 @@ class StandaloneVideoVAE:
 
     @torch.inference_mode()
     def encode(self, pixels):
-        # Comfy-compatible input: B,T,H,W,C in [0,1].
-        video = pixels[..., :3].movedim(-1, 1).to(device=self.device, dtype=self.dtype)
+        # Match ComfyUI VAE.encode(): input is B,H,W,C in [0,1].
+        # The wrapper adds the temporal axis for a single image before calling
+        # the underlying 3D video VAE.
+        if pixels.ndim != 4:
+            raise ValueError(
+                f"Video VAE encode expects B,H,W,C pixels, got {tuple(pixels.shape)}"
+            )
+        video = pixels[..., :3].movedim(-1, 1).unsqueeze(2)
+        video = video.to(device=self.device, dtype=self.dtype)
         video = video.mul(2.0).sub_(1.0)
+
+        try:
+            # ComfyUI first attempts the normal, untiled encode.
+            return self.model.encode(video).to(device="cpu", dtype=torch.float32)
+        except torch.cuda.OutOfMemoryError:
+            # Match ComfyUI's OOM fallback: retry with 512px tiles / 64px overlap.
+            import gc
+            gc.collect()
+            torch.cuda.empty_cache()
+
         temporal_down = lambda n: max(0, math.floor((n + 7) / 8))
-        result = tiled_scale_multidim(
+        return tiled_scale_multidim(
             video,
             lambda tile: self.model.encode(tile),
             tile=(9999, self.encode_tile, self.encode_tile),
-            overlap=(1, self.encode_tile // 4, self.encode_tile // 4),
+            overlap=(1, 64, 64),
             scale=(temporal_down, 32, 32),
             index_scale=(8, 32, 32),
             out_channels=128,
             downscale=True,
             output_device="cpu",
         )
-        return result
 
     def close(self):
         model = getattr(self, "model", None)
