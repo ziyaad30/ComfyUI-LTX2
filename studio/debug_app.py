@@ -8,6 +8,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template_string, request
 
 DEFAULT_CONNECTOR = r"C:/Users/User/PycharmProjects/pythonProject/models/clip/ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
+DEFAULT_GGUF = r"C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-Q3_K_S.gguf"
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="[LTX23-PROJECTION-SCHEMA] %(levelname)s: %(message)s")
 log = logging.getLogger("LTX23ProjectionSchema")
@@ -33,6 +34,13 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <p class="note">Checks model_version and the exact video/audio projection keys, shapes, and BF16 dtype. No full tensor listing.</p>
 <button id="run" onclick="runTest()">Validate V2 projection schema</button>
 </section>
+<section class="panel">
+<strong>GGUF connector-weight header test</strong>
+<label for="gguf">LTX-2.3 distilled GGUF</label>
+<input id="gguf" value="C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-Q3_K_S.gguf">
+<p class="note">Reads tensor names and shapes only. No tensor payloads, CUDA, or disk writes.</p>
+<button id="ggufRun" onclick="runGgufTest()">Inspect GGUF connector weights</button>
+</section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";
@@ -47,6 +55,16 @@ async function runTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Inspect connector checkpoint";}
+}
+async function runGgufTest(){
+ const button=document.getElementById("ggufRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Reading GGUF header…";report.textContent="Inspecting tensor descriptors…";
+ try{const response=await fetch("/api/test/gguf-connectors",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Inspect GGUF connector weights";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -107,6 +125,43 @@ def _inspect_checkpoint(path: Path) -> dict:
     }
 
 
+def _inspect_gguf_connectors(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        from gguf import GGUFReader
+    except ImportError as exc:
+        raise RuntimeError("Python package 'gguf' is not installed in this environment") from exc
+
+    reader = GGUFReader(str(path), mode="r")
+    tensors = reader.tensors
+    names = [str(tensor.name) for tensor in tensors]
+    shapes = {str(tensor.name): [int(v) for v in tensor.shape] for tensor in tensors}
+    lower = {name: name.lower() for name in names}
+    video_terms = ("video_embeddings_connector", "video_embedding_connector", "video_connector")
+    audio_terms = ("audio_embeddings_connector", "audio_embedding_connector", "audio_connector")
+    video = [name for name in names if any(term in lower[name] for term in video_terms)]
+    audio = [name for name in names if any(term in lower[name] for term in audio_terms)]
+    registers = [name for name in names if "register" in lower[name]]
+    examples = []
+    for group, group_names in (("video", video), ("audio", audio), ("register", registers)):
+        for name in group_names[:2]:
+            examples.append({"group": group, "name": name[:150], "shape": shapes[name]})
+    version = None
+    if "general.version" in reader.fields:
+        version = int(reader.fields["general.version"].contents[0])
+    return {
+        "gguf_version": version,
+        "tensor_count": len(tensors),
+        "video_connector_tensor_count": len(video),
+        "audio_connector_tensor_count": len(audio),
+        "register_tensor_count": len(registers),
+        "video_connector_found": bool(video),
+        "audio_connector_found": bool(audio),
+        "examples": examples,
+    }
+
+
 @app.get("/")
 def index():
     return render_template_string(PAGE)
@@ -114,7 +169,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"app": "LTX-2.3 V2 projection schema test",
+    return jsonify({"app": "LTX-2.3 connector diagnostics",
                     "test_id": "LTX23-PROJECTION-SCHEMA-001",
                     "disk_writes": False})
 
@@ -143,6 +198,34 @@ def connector_inventory_test():
             "total_seconds": round(time.perf_counter() - started, 3),
             "disk_writes": False,
             "production_files_modified": False
+        }), 500
+
+
+@app.post("/api/test/gguf-connectors")
+def gguf_connector_header_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        inventory = _inspect_gguf_connectors(path)
+        found = inventory["video_connector_found"] and inventory["audio_connector_found"]
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-HEADER-001",
+            "result": "PASS" if found else "INCOMPLETE",
+            **inventory,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("GGUF connector header test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-HEADER-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
         }), 500
 
 
