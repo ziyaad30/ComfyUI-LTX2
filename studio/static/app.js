@@ -1,5 +1,37 @@
 const byId = (id) => document.getElementById(id);
 
+function updateFrameEstimate() {
+  const duration = Number(byId("duration").value);
+  const fps = Number(byId("fps").value);
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(fps) || fps <= 0) return;
+  const intervals = Math.max(1, Math.floor((duration * fps / 8) + 0.5));
+  const frames = intervals * 8 + 1;
+  const actualDuration = (frames - 1) / fps;
+  byId("frames").value = frames;
+  byId("duration-estimate").textContent =
+    `Actual duration: ${actualDuration.toFixed(2)} s · ${frames} frames`;
+}
+
+async function updateSystemMonitor() {
+  try {
+    const response = await fetch("/api/system", {cache: "no-store"});
+    if (!response.ok) throw new Error("Telemetry unavailable");
+    const data = await response.json();
+    const gpu = data.gpu;
+    byId("gpu-usage").textContent = gpu && gpu.available
+      ? `${(gpu.used_mb / 1024).toFixed(1)} / ${(gpu.total_mb / 1024).toFixed(1)} GB`
+      : "Unavailable";
+    byId("ram-usage").textContent =
+      `${(data.ram.used_mb / 1024).toFixed(1)} / ${(data.ram.total_mb / 1024).toFixed(1)} GB`;
+    byId("cpu-usage").textContent = `${Math.round(data.cpu_percent)}%`;
+    byId("gpu-usage").title = gpu && gpu.error ? gpu.error : "NVIDIA GPU memory usage";
+  } catch (error) {
+    byId("gpu-usage").textContent = "—";
+    byId("ram-usage").textContent = "—";
+    byId("cpu-usage").textContent = "—";
+  }
+}
+
 function addLog(message, kind = "") {
   const entry = document.createElement("div");
   entry.className = `log-entry ${kind}`.trim();
@@ -47,6 +79,7 @@ async function startGeneration() {
     prompt: byId("prompt").value.trim(),
     steps: Number(byId("steps").value),
     frame_rate: Number(byId("fps").value),
+    duration_seconds: Number(byId("duration").value),
     width: Number(byId("width").value),
     height: Number(byId("height").value),
     frames: Number(byId("frames").value),
@@ -130,4 +163,9 @@ async function cancelGeneration() {
 byId("cancel").addEventListener("click", cancelGeneration);
 byId("generate").addEventListener("click", startGeneration);
 byId("save-settings").addEventListener("click", saveSettings);
+byId("duration").addEventListener("input", updateFrameEstimate);
+byId("fps").addEventListener("input", updateFrameEstimate);
+updateFrameEstimate();
 loadStatus().catch((error) => addLog(error.message, "error"));
+updateSystemMonitor();
+window.setInterval(updateSystemMonitor, 1000);
