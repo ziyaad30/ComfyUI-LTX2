@@ -27,7 +27,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;
 <h1>LTX-2 Video VAE · Load diagnostics</h1>
 <p class="sub">Isolated debug process on port 5556. Loads the standalone Video VAE, samples Windows RAM / paging / disk I/O while loading, records the model's CPU weight footprint, then closes it. No encode/decode, no output files, and no production app changes.</p>
 <section class="panel">
-<button id="run" onclick="runTest(1)">Test 001 · FP32 host baseline</button> <button id="run2" onclick="runTest(2)">Test 002 · BF16 host storage</button> <button id="run3" onclick="runTest(3)">Test 003 · BF16 encode/decode</button>
+<button id="run" onclick="runTest(1)">Test 001 · FP32 host baseline</button> <button id="run2" onclick="runTest(2)">Test 002 · BF16 host storage</button> <button id="run3" onclick="runTest(3)">Test 003 · BF16 encode/decode</button> <button id="run4" onclick="runTest(4)">Test 004 · Repeatability / cleanup</button>
 <p class="note">Uses the video_vae_path from studio/settings.json (or the standard ComfyUI model path). Keep other heavy workloads idle during the test if possible.</p>
 </section>
 <section class="panel"><div class="head"><strong>Diagnostic report</strong><button onclick="copyAll()">Copy all</button></div>
@@ -35,11 +35,11 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;
 </main><script>
 let fullReport="";
 async function runTest(test){
- const button=document.getElementById(test===1?"run":test===2?"run2":"run3"),report=document.getElementById("report");
+ const button=document.getElementById(test===1?"run":test===2?"run2":test===3?"run3":"run4"),report=document.getElementById("report");
  button.disabled=true;button.textContent="Measuring load…";report.textContent="Sampling system RAM, pagefile and disk I/O while loading the standalone Video VAE…";
- try{const response=await fetch(test===3?"/api/video-vae-functional-diagnostic":"/api/video-vae-load-diagnostic/"+test,{method:"POST"});const payload=await response.json();fullReport=JSON.stringify(payload,null,2);report.textContent=fullReport;}
+ try{const response=await fetch(test===3?"/api/video-vae-functional-diagnostic":test===4?"/api/video-vae-lifecycle-diagnostic":"/api/video-vae-load-diagnostic/"+test,{method:"POST"});const payload=await response.json();fullReport=JSON.stringify(payload,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
- finally{button.disabled=false;button.textContent=test===1?"Test 001 · FP32 host baseline":test===2?"Test 002 · BF16 host storage":"Test 003 · BF16 encode/decode";}
+ finally{button.disabled=false;button.textContent=test===1?"Test 001 · FP32 host baseline":test===2?"Test 002 · BF16 host storage":test===3?"Test 003 · BF16 encode/decode":"Test 004 · Repeatability / cleanup";}
 }
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
@@ -278,6 +278,109 @@ def video_vae_functional_diagnostic():
     finally:
         if runtime is not None:
             runtime.close()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+
+@app.post("/api/video-vae-lifecycle-diagnostic")
+def video_vae_lifecycle_diagnostic():
+    import gc
+    import psutil
+    import torch
+    from standalone_video_vae.runtime import StandaloneVideoVAE
+
+    test_id = "LTX2-VIDEO-VAE-BF16-LIFECYCLE-004"
+    path = Path(load_settings()["video_vae_path"]).expanduser()
+    if not path.is_file():
+        return jsonify({"test_id": test_id, "result": "FAIL", "error": f"Checkpoint not found: {path}"}), 400
+
+    generator = torch.Generator(device="cpu").manual_seed(4004)
+    pixels = torch.rand((1, 512, 768, 3), generator=generator, dtype=torch.float32)
+    process = psutil.Process()
+    cuda_before = torch.cuda.memory_allocated()
+    cycles = []
+    first_latent = None
+    first_decoded = None
+    started = time.perf_counter()
+
+    try:
+        for cycle in range(1, 3):
+            runtime = StandaloneVideoVAE(
+                str(path), allow_tiled_fallback=False, cpu_storage_dtype=torch.bfloat16
+            )
+            cycle_started = time.perf_counter()
+            latent = runtime.encode(pixels)
+            decoded = runtime.decode(latent)
+            torch.cuda.synchronize()
+
+            encoder_bf16_cpu = all(
+                p.device.type == "cpu" and p.dtype == torch.bfloat16
+                for p in runtime.model.encoder.parameters()
+            )
+            decoder_bf16_cpu = all(
+                p.device.type == "cpu" and p.dtype == torch.bfloat16
+                for p in runtime.model.decoder.parameters()
+            )
+            if cycle == 1:
+                first_latent = latent.clone()
+                first_decoded = decoded.clone()
+                latent_diff = 0.0
+                decoded_diff = 0.0
+            else:
+                latent_diff = float((latent - first_latent).abs().max().item())
+                decoded_diff = float((decoded - first_decoded).abs().max().item())
+
+            runtime.close()
+            del runtime, latent, decoded
+            gc.collect()
+            torch.cuda.empty_cache()
+            cuda_after_close = torch.cuda.memory_allocated()
+            cycles.append({
+                "cycle": cycle,
+                "seconds": round(time.perf_counter() - cycle_started, 3),
+                "encoder_returned_to_cpu_bf16": encoder_bf16_cpu,
+                "decoder_returned_to_cpu_bf16": decoder_bf16_cpu,
+                "latent_max_abs_difference_from_cycle_1": latent_diff,
+                "decoded_max_abs_difference_from_cycle_1": decoded_diff,
+                "cuda_allocated_after_close_mb": round(cuda_after_close / 1024**2, 1),
+                "result": "PASS" if encoder_bf16_cpu and decoder_bf16_cpu else "FAIL",
+            })
+
+        if any(item["result"] != "PASS" for item in cycles):
+            raise RuntimeError("One or more cycles failed CPU BF16 restoration.")
+        if cycles[1]["latent_max_abs_difference_from_cycle_1"] != 0.0:
+            raise RuntimeError("Latents differ between identical BF16 storage cycles.")
+        if cycles[1]["decoded_max_abs_difference_from_cycle_1"] != 0.0:
+            raise RuntimeError("Decoded pixels differ between identical BF16 storage cycles.")
+
+        return jsonify({
+            "test_id": test_id,
+            "result": "PASS",
+            "backend": "Standalone Video VAE · BF16 CPU storage / FP32 CUDA compute",
+            "compute_dtype": "torch.float32",
+            "host_storage_dtype": "torch.bfloat16",
+            "input_shape": list(pixels.shape),
+            "cycle_count": len(cycles),
+            "cycles": cycles,
+            "cuda_allocated_before_mb": round(cuda_before / 1024**2, 1),
+            "process_rss_after_mb": round(process.memory_info().rss / 1024**2, 1),
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+        })
+    except Exception as exc:
+        app.logger.exception("BF16 Video VAE lifecycle diagnostic failed")
+        return jsonify({
+            "test_id": test_id,
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "elapsed_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+        }), 500
+    finally:
+        first_latent = None
+        first_decoded = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
