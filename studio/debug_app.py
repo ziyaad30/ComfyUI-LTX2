@@ -83,7 +83,7 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<button id="run" onclick="runEncode()">Run encode + decode test</button>
+<button id="run" onclick="runEncode()">Run video writer test</button>
 <p class="note">Test 002: encode the image, then decode that latent back to video frames. Everything stays in memory; nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
