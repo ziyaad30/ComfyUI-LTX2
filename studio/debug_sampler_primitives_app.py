@@ -26,8 +26,8 @@ p{color:#9ba8b8;line-height:1.5}button{background:#d8e5f6;color:#17202c;border:0
 button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;border-radius:8px;min-height:80px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
 </style></head><body><main class="wrap"><h1>LTX-2 AV Sampler · Standalone Primitive Integration</h1>
-<p>Port 5559. Executes the sampler's actual patchify and mask helpers on CUDA tensors and compares them with installed ComfyUI references. Also verifies timestep embedding imports. No model loading, generation, or disk writes.</p>
-<section class="panel"><button id="run" onclick="runTest()">Test 001 · Sampler primitive parity</button>
+<p>Port 5555. Executes the sampler's actual patchify and mask helpers on CUDA tensors and compares them with installed ComfyUI references. Also verifies timestep embedding imports. No model loading, generation, or disk writes.</p>
+<section class="panel"><button id="run" onclick="runTest()">Test 003 · Sampler + engine dependency audit</button>
 <p class="note">CUDA required. Uses deterministic tensors and validates production sampler source imports.</p></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -68,14 +68,14 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"app": "LTX-2 sampler standalone primitive integration test", "port": 5559,
+    return jsonify({"app": "LTX-2 sampler standalone primitive integration test", "port": 5555,
                     "cuda_required": True, "disk_writes": False})
 
 
 @app.post("/api/test")
 def run_test():
     import torch
-    test_id = "LTX2-SAMPLER-STANDALONE-ROPE-002"
+    test_id = "LTX2-SAMPLER-STANDALONE-ROPE-003"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -102,6 +102,7 @@ def run_test():
         )
         sampler = _load_sampler()
         source = (REPO_ROOT / "block_swap_beta_sampler.py").read_text(encoding="utf-8")
+        engine_source = (ROOT / "engine.py").read_text(encoding="utf-8")
         checks = {
             "sampler_uses_standalone_patchifiers": "from .studio.standalone_runtime.primitives import AudioPatchifier, SymmetricPatchifier, latent_to_pixel_coords" in source,
             "sampler_uses_standalone_mask_reshape": "from .studio.standalone_runtime.primitives import reshape_mask" in source,
@@ -114,6 +115,9 @@ def run_test():
             "sampler_uses_standalone_rope_precompute": "from .studio.standalone_runtime.rope import (" in source,
             "sampler_uses_standalone_rope_apply": "from .studio.standalone_runtime.rope import apply_rotary_emb" in source,
             "sampler_no_longer_imports_comfy_rope": "comfy.ldm.lightricks.model" not in source,
+            "engine_no_longer_imports_unused_comfy_sd": "import comfy.sd" not in engine_source,
+            "engine_no_longer_imports_unused_comfy_utils": "import comfy.utils" not in engine_source,
+            "engine_keeps_model_management_for_final_stage": "import comfy.model_management" in engine_source,
         }
         device = "cuda"
         gen = torch.Generator(device=device).manual_seed(5501)
