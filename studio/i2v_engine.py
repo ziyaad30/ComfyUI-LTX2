@@ -176,6 +176,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 ),
                 "type": "audio",
             }
+            audio_vae.close()
             del audio_vae
             audio_vae = None
             collect_runtime_garbage()
