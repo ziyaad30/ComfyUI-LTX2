@@ -234,7 +234,7 @@ class LTX2StudioEngine:
             if not 1 <= frame_rate <= 120:
                 raise ValueError("Frame rate must be between 1 and 120.")
             if width < 64 or height < 64 or width % 32 or height % 32:
-                raise ValueError("Width and height must be at least 64 and divisible by 32.")
+                raise ValueError(f"Invalid output size received: {width}x{height}. Width and height must each be at least 64 and divisible by 32.")
             if frames < 1 or (frames - 1) % 8:
                 raise ValueError("Frame count must be 1, 9, 17, 25, 33, 41, 49, etc.")
             if seed < 0:
