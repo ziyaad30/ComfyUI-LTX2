@@ -14,6 +14,7 @@ from .quant_linear import LTX2PackedKQuantLinear
 from .runtime_model import LTX2NativeRuntime, LTX2NativeRuntimeBinder, LTX2NativeModelPatcherAdapter, LTX2NativeFullStackProbe, LTX2NativeRealLatentForwardProbe, LTX2NativeBlockSwapForwardProbe, LTX2NativeBlockSwapEulerStep
 from .native_block_swap_sampler import LTX2NativeBlockSwapSampler
 from .native_sampler import LTX2NativeKSampler
+from .native_block_swap_beta_sampler import LTX2NativeBlockSwapKSampler
 
 log = logging.getLogger("ComfyUI-LTX2-Native")
 
@@ -1116,6 +1117,7 @@ NODE_CLASS_MAPPINGS = {
     "LTX2NativeRuntimeBinder": LTX2NativeRuntimeBinder,
     "LTX2NativeModelPatcherAdapter": LTX2NativeModelPatcherAdapter,
     "LTX2NativeKSampler": LTX2NativeKSampler,
+    "LTX2NativeBlockSwapKSampler": LTX2NativeBlockSwapKSampler,
     "LTX2NativeBlockSwapProbe": LTX2NativeBlockSwapProbe,
     "LTX2NativeSingleBlockForwardProbe": LTX2NativeSingleBlockForwardProbe,
     "LTX2NativeFullStackProbe": LTX2NativeFullStackProbe,
@@ -1134,6 +1136,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LTX2NativeRuntimeBinder": "LTX-2 Native GGUF Runtime Binder",
     "LTX2NativeModelPatcherAdapter": "LTX-2 Native GGUF ModelPatcher Adapter",
     "LTX2NativeKSampler": "LTX-2 Native GGUF KSampler",
+    "LTX2NativeBlockSwapKSampler": "LTX-2 Native GGUF Block-Swap KSampler",
     "LTX2NativeBlockSwapProbe": "LTX-2 Native Block Swap Test",
     "LTX2NativeSingleBlockForwardProbe": "LTX-2 Native Single-Block Forward Test",
     "LTX2NativeFullStackProbe": "LTX-2 Native 48-Block Stack Test",
