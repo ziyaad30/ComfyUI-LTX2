@@ -193,6 +193,22 @@ def encode():
 
 
 
+@app.post("/api/checkpoint-inspect")
+def checkpoint_inspect():
+    try:
+        from debug_vae_checkpoint import inspect_video_vae_checkpoint
+        settings = load_settings()
+        report = inspect_video_vae_checkpoint(settings["video_vae_path"])
+        return jsonify(report)
+    except Exception as exc:
+        log.exception("Standalone VAE checkpoint inspection failed")
+        trace_lines = traceback.format_exc().strip().splitlines()
+        return jsonify({
+            "error": f"{type(exc).__name__}: {exc}",
+            "traceback": trace_lines[-8:],
+        }), 500
+
+
 @app.get("/api/video-preview/<preview_id>")
 def video_preview(preview_id: str):
     mp4_bytes = _VIDEO_PREVIEWS.get(preview_id)
