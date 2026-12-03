@@ -85,7 +85,7 @@ a{color:#9fc5ff}
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
 <div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="map" class="secondary" onclick="mapArchitecture()">Run Test 007 · Map VAE architecture</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
-<p class="note">Test 006 inspects the VAE safetensors header without loading weights or importing ComfyUI. Test 005 remains available as the reference MP4 round-trip. Nothing is saved.</p>
+<p class="note">Test 006 inspects checkpoint metadata. Test 007 maps the VAE architecture from its embedded config and tensor shapes. Neither loads weights or imports ComfyUI. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. Nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
@@ -96,7 +96,7 @@ function displayReport(payload){
  let shown=payload;
  if(payload && (payload.test_id==="LTX2-VAE-CHECKPOINT-INSPECT-006" || payload.test_id==="LTX2-VAE-ARCHITECTURE-MAP-007")){
   shown={};
-  for(const key of ["test_id","result","checkpoint","tensor_count","parameter_count","latent_channels","encoder_base_channels","decoder_base_channels","patch_size","encoder_stage_count","decoder_stage_count","encoder_stages","decoder_stages","tensor_groups","distinct_shape_count","largest_shape_groups","cuda_device","elapsed_seconds","error"]){
+  for(const key of ["test_id","result","checkpoint","tensor_count","parameter_count","dtype_counts","top_level_key_groups","latent_channels","encoder_base_channels","decoder_base_channels","patch_size","encoder_stage_count","decoder_stage_count","encoder_stages","decoder_stages","tensor_groups","distinct_shape_count","largest_shape_groups","cuda_device","cuda_total_vram_mb","elapsed_seconds","error"]){
    if(payload[key]!==undefined)shown[key]=payload[key];
   }
  }else if(payload && typeof payload==="object"){
