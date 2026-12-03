@@ -22,6 +22,6 @@ This branch introduces the Flask application shell:
 - activity log and video/audio result components;
 - a separate inference-engine adapter boundary.
 
-**Generation is not wired yet.** The engine intentionally reports that it is pending rather than presenting simulated progress or pretending a video was generated. The next milestone connects the existing LTX-2 Gemma, connector, GGUF runtime and Beta-parity block-swap sampler to this application, then adds the matching VAE decode path.
+The block-swap sampler now supports cooperative cancellation at transformer-block boundaries, and the web UI has a Stop button and real sampler progress transport. The full standalone generation pipeline and VAE decode are still being integrated; the UI does not simulate a successful generation.
 
 The existing ComfyUI nodes and samplers are not modified by this app.
