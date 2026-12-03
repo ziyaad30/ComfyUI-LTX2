@@ -555,6 +555,15 @@ def _run_full_generation_test(mode: str):
             "audio_vae_decode_stage_completed": any(
                 "Decoding audio" in event["label"] for event in progress_events
             ),
+            "t2v_releases_audio_vae_before_sampler": (
+                "audio_vae.close()\\n            del audio_vae\\n            audio_vae = None\\n            collect_runtime_garbage()" in
+                (ROOT / "engine.py").read_text(encoding="utf-8")
+            ),
+            "t2v_reloads_audio_vae_for_decode": (
+                'audio_vae = self._load_vae(' in
+                (ROOT / "engine.py").read_text(encoding="utf-8")
+                and 'audio=True,' in (ROOT / "engine.py").read_text(encoding="utf-8")
+            ),
             "video_vae_decode_stage_completed": any(
                 "video vae" in event["label"].lower() for event in progress_events
             ),
