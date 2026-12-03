@@ -11,8 +11,8 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template_string, request
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_GEMMA = r"C:\Users\User\PycharmProjects\pythonProject\models\clip\gemma-3-12b-it-Q3_K_S.gguf"
-DEFAULT_CONNECTOR = r"C:\Users\User\PycharmProjects\pythonProject\models\clip\ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
+DEFAULT_GEMMA = r"C:/Users/User/PycharmProjects/pythonProject/models/clip/gemma-3-12b-it-Q3_K_S.gguf"
+DEFAULT_CONNECTOR = r"C:/Users/User/PycharmProjects/pythonProject/models/clip/ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
 
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="[LTX23-TEXT-ENCODER] %(levelname)s: %(message)s")
@@ -36,8 +36,8 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <h1>LTX-2.3 · Gemma Text Encoder</h1>
 <p class="sub">Test 001 · Existing Gemma 3 12B GGUF + LTX-2.3 distilled feature-extractor weights. Uses the custom llama-cpp-python Gemma layer-capture API. No Transformers, ComfyUI, sampler, VAE, or production files are used.</p>
 <section class="panel">
-<label for="gemma">Gemma 3 12B GGUF</label><input id="gemma" value="C:\Users\User\PycharmProjects\pythonProject\models\clip\gemma-3-12b-it-Q3_K_S.gguf">
-<label for="connector">LTX-2.3 distilled embeddings connector checkpoint</label><input id="connector" value="C:\Users\User\PycharmProjects\pythonProject\models\clip\ltx-2.3-22b-distilled_embeddings_connectors.safetensors">
+<label for="gemma">Gemma 3 12B GGUF</label><input id="gemma" value="C:/Users/User/PycharmProjects/pythonProject/models/clip/gemma-3-12b-it-Q3_K_S.gguf">
+<label for="connector">LTX-2.3 distilled embeddings connector checkpoint</label><input id="connector" value="C:/Users/User/PycharmProjects/pythonProject/models/clip/ltx-2.3-22b-distilled_embeddings_connectors.safetensors">
 <label for="wheel">Custom llama-cpp-python package folder (optional if already installed)</label><input id="wheel" placeholder="Leave blank to use llama_cpp installed in this Python environment">
 <label for="prompt">Test prompt</label><textarea id="prompt">A cinematic shot of a small fishing boat moving slowly across a calm ocean at sunrise, gentle waves catching the warm golden light.</textarea>
 <div class="grid">
