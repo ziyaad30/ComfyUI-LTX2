@@ -148,6 +148,25 @@ def api_system():
         elif nvml_error:
             gpu = {"available": False, "error": nvml_error}
 
+        if not gpu["available"]:
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    free_bytes, total_bytes = torch.cuda.mem_get_info(0)
+                    used_bytes = total_bytes - free_bytes
+                    gpu = {
+                        "available": True,
+                        "used_mb": round(used_bytes / (1024 * 1024)),
+                        "total_mb": round(total_bytes / (1024 * 1024)),
+                        "percent": round((used_bytes / total_bytes) * 100, 1),
+                        "source": "CUDA",
+                    }
+            except Exception as exc:
+                gpu = {
+                    "available": False,
+                    "error": f"NVML: {nvml_error}; CUDA: {type(exc).__name__}: {exc}",
+                }
+
     return jsonify({
         "gpu": gpu,
         "ram": {
