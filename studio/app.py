@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parent
 SETTINGS_PATH = ROOT / "settings.json"
 OUTPUT_DIR = ROOT / "outputs"
 UPLOAD_DIR = ROOT / "uploads"
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 engine = LTX2StudioEngine()
 i2v_engine = LTX2StudioI2VEngine()
 jobs: dict[str, dict[str, Any]] = {}
