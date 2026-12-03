@@ -214,7 +214,7 @@ class LTX2NativeBlockSwapSampler:
                 "Whole-model CUDA copy: NO",
                 "CPU inference fallback: NO",
                 "Image/noise-mask conditioning: NOT SUPPORTED (T2V sampler)",
-                "Attention mask: boolean -> native additive [B,1,1,T]",
+                "Attention mask: boolean input -> float32 0/1 for native additive mask",
                 "Numerical execution: PASS (visual/audio quality is not inferred)",
                 "Test: NATIVE-BLOCK-SWAP-SAMPLER-02",
             ])
