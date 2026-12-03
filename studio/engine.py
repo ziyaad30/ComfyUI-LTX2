@@ -324,6 +324,12 @@ class LTX2StudioEngine:
                 ),
                 "type": "audio",
             }
+            # The audio VAE is only needed here for latent geometry. Release it
+            # before the 48-block sampler, then reload it for waveform decoding.
+            audio_vae.close()
+            del audio_vae
+            audio_vae = None
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 6, "Starting Beta-parity AV block-swap sampler")
@@ -349,6 +355,10 @@ class LTX2StudioEngine:
             )
 
             self._check_cancelled(cancel_event, cancelled_error)
+            audio_vae = self._load_vae(
+                str(Path(settings["audio_vae_path"]).expanduser()),
+                audio=True,
+            )
             self._report(progress, started, 84, "Decoding audio with the separate audio VAE")
             with torch.inference_mode():
                 audio_decoded = audio_vae.decode(sampled_audio["samples"])
