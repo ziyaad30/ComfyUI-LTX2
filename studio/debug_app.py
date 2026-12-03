@@ -84,12 +84,24 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<button id="run" onclick="runEncode()">Run MP4 round-trip test</button>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
 <p class="note">Test 005: create an in-memory H.264 + AAC MP4, reopen it from memory, and independently decode both streams. The report confirms actual decoded frame and audio sample counts. Nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
 <script>
+async function inspectCheckpoint(){
+ const button=document.getElementById("inspect");
+ const result=document.getElementById("result");
+ button.disabled=true;button.textContent="Inspecting checkpoint…";
+ result.textContent="Reading safetensors header and tensor metadata. No model weights are loaded…";
+ try{
+  const response=await fetch("/api/checkpoint-inspect",{method:"POST"});
+  const payload=await response.json();
+  result.textContent=JSON.stringify(payload,null,2);
+ }catch(error){result.textContent=String(error);}
+ finally{button.disabled=false;button.textContent="Run Test 006 · Inspect VAE checkpoint";}
+}
 async function runEncode(){
  const file=document.getElementById("image").files[0];
  if(!file){document.getElementById("result").textContent="Choose an image first.";return;}
