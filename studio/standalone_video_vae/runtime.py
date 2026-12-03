@@ -153,6 +153,9 @@ class StandaloneVideoVAE:
         cuda_props = torch.cuda.get_device_properties(self.device)
         native_bf16 = cuda_props.major >= 8
         self.dtype = torch.bfloat16 if native_bf16 else torch.float32
+        # Optional low-memory host storage for debug experiments. GPU compute
+        # remains in the ComfyUI-compatible dtype selected above.
+        self.cpu_storage_dtype = cpu_storage_dtype or self.dtype
 
         torch.cuda.synchronize(self.device)
         _, total_bytes = torch.cuda.mem_get_info(self.device)
@@ -246,7 +249,7 @@ class StandaloneVideoVAE:
             if not self.allow_tiled_fallback:
                 raise RuntimeError("Standalone VAE encode ran out of CUDA memory; tiled fallback is disabled for this test.")
         finally:
-            encoder.to(device="cpu")
+            encoder.to(device="cpu", dtype=self.cpu_storage_dtype)
             torch.cuda.empty_cache()
 
         # Exact ComfyUI VAE.encode() OOM fallback: tile=256px, overlap=64px.
@@ -254,7 +257,7 @@ class StandaloneVideoVAE:
             model_input = (tile_pixels * 2.0 - 1.0).to(
                 dtype=self.dtype, device=self.device
             )
-            encoder.to(device=self.device)
+            encoder.to(device=self.device, dtype=self.dtype)
             try:
                 return self.model.encode(model_input).to(dtype=torch.float32, device="cpu")
             finally:
@@ -304,11 +307,11 @@ class StandaloneVideoVAE:
             # overlap = tile / 4 = 2.
             def decode_tile(tile_latent):
                 tile_latent = tile_latent.to(device=self.device, dtype=self.dtype)
-                decoder.to(device=self.device)
+                decoder.to(device=self.device, dtype=self.dtype)
                 try:
                     return self.model.decode(tile_latent).to(dtype=torch.float32, device="cpu")
                 finally:
-                    decoder.to(device="cpu")
+                    decoder.to(device="cpu", dtype=self.cpu_storage_dtype)
                     torch.cuda.empty_cache()
 
             pixel_samples = tiled_scale_multidim(
