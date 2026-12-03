@@ -205,3 +205,20 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
   .workspace { display: grid; grid-template-columns: 1fr !important; grid-template-areas: none !important; }
   .generation-panel, .model-panel, .progress-panel, .output-panel { grid-area: auto !important; grid-column: auto !important; grid-row: auto !important; }
 }
+
+
+/* Independent vertical stacks prevent the Result panel inheriting the Create column's height. */
+@media (min-width: 851px) {
+  .workspace {
+    display: grid !important;
+    grid-template-columns: minmax(320px, 1fr) minmax(340px, 1fr) !important;
+    grid-template-areas: none !important;
+    align-items: start;
+  }
+  .workspace-column { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  .workspace-column .panel { width: 100%; grid-area: auto !important; grid-column: auto !important; grid-row: auto !important; position: static !important; }
+}
+@media (max-width: 850px) {
+  .workspace { display: grid; grid-template-columns: 1fr !important; }
+  .workspace-column { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+}
