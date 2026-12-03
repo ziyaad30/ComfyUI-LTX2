@@ -186,3 +186,22 @@ input[readonly] { color: #b8c8dd; background: #172130; cursor: default; }
     grid-column: auto;
   }
 }
+
+
+/* Final explicit desktop panel placement: left Create/Configuration, right Live Activity/Result. */
+@media (min-width: 851px) {
+  .workspace {
+    display: grid !important;
+    grid-template-columns: minmax(320px, 1fr) minmax(340px, 1fr) !important;
+    grid-template-areas: "generation progress" "configuration output" !important;
+    align-items: start;
+  }
+  .generation-panel { grid-area: generation !important; grid-column: auto !important; grid-row: 1 !important; }
+  .model-panel { grid-area: configuration !important; grid-column: 1 !important; grid-row: 2 !important; }
+  .progress-panel { grid-area: progress !important; grid-column: 2 !important; grid-row: 1 !important; }
+  .output-panel { grid-area: output !important; grid-column: 2 !important; grid-row: 2 !important; position: static !important; }
+}
+@media (max-width: 850px) {
+  .workspace { display: grid; grid-template-columns: 1fr !important; grid-template-areas: none !important; }
+  .generation-panel, .model-panel, .progress-panel, .output-panel { grid-area: auto !important; grid-column: auto !important; grid-row: auto !important; }
+}
