@@ -16,7 +16,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
 
     @staticmethod
     def _load_comfy_video_vae(path: str):
-        """Use ComfyUI's proven VAE wrapper for I2V reference encoding."""
+        """Use ComfyUI's native VAE wrapper for final video decoding."""
         import comfy.sd
         import comfy.utils
 
