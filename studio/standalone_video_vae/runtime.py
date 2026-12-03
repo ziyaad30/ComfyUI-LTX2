@@ -148,8 +148,10 @@ class StandaloneVideoVAE:
         self.dtype = torch.float16
 
         torch.cuda.synchronize(self.device)
-        free_bytes, total_bytes = torch.cuda.mem_get_info(self.device)
-        with safe_open(str(self.path), framework="pt", device="cuda:0") as checkpoint:
+        _, total_bytes = torch.cuda.mem_get_info(self.device)
+        # Keep the complete checkpoint resident in system RAM. Only the active
+        # encoder OR decoder is staged on CUDA for an operation.
+        with safe_open(str(self.path), framework="pt", device="cpu") as checkpoint:
             metadata = checkpoint.metadata() or {}
             raw_config = metadata.get("config")
             if not raw_config:
@@ -180,22 +182,12 @@ class StandaloneVideoVAE:
             if mismatches:
                 raise RuntimeError(f"VAE checkpoint shape mismatch: {mismatches[:8]}")
 
-            parameter_count = sum(value.numel() for value in model.state_dict().values())
-            required = parameter_count * 2 + 512 * 1024**2
-            if free_bytes < required:
-                raise RuntimeError(
-                    "Insufficient CUDA VRAM for standalone video VAE: "
-                    f"free={free_bytes / 1024**2:.0f} MiB, "
-                    f"estimated_weights={parameter_count * 2 / 1024**2:.0f} MiB, "
-                    "reserve=512 MiB. Close other GPU workloads and retry."
-                )
-
-            model = model.to_empty(device=self.device).to(dtype=self.dtype).eval()
+            model = model.to_empty(device="cpu").to(dtype=self.dtype).eval()
             state = model.state_dict()
             with torch.no_grad():
                 for key, target in state.items():
                     source = checkpoint.get_tensor(key)
-                    target.copy_(source.to(device=self.device, dtype=self.dtype))
+                    target.copy_(source.to(device="cpu", dtype=self.dtype))
                     del source
             del state
 
@@ -230,7 +222,10 @@ class StandaloneVideoVAE:
         pixel_samples = self._crop_input(pixels).movedim(-1, 1)
         pixel_samples = pixel_samples.movedim(1, 0).unsqueeze(0)
 
+        encoder = self.model.encoder
         try:
+            # Stage only the encoder; all decoder weights remain in system RAM.
+            encoder.to(device=self.device)
             # ComfyUI keeps input on the intermediate device and lets the
             # chunked encoder move each temporal chunk to the compute device.
             pixels_in = (pixel_samples * 2.0 - 1.0).to(dtype=self.dtype)
@@ -238,17 +233,26 @@ class StandaloneVideoVAE:
             return encoded.to(device="cpu", dtype=torch.float32)
         except torch.cuda.OutOfMemoryError:
             import gc
+            encoder.to(device="cpu")
             gc.collect()
             torch.cuda.empty_cache()
             if not self.allow_tiled_fallback:
                 raise RuntimeError("Standalone VAE encode ran out of CUDA memory; tiled fallback is disabled for this test.")
+        finally:
+            encoder.to(device="cpu")
+            torch.cuda.empty_cache()
 
         # Exact ComfyUI VAE.encode() OOM fallback: tile=256px, overlap=64px.
         def encode_tile(tile_pixels):
             model_input = (tile_pixels * 2.0 - 1.0).to(
                 dtype=self.dtype, device=self.device
             )
-            return self.model.encode(model_input).to(dtype=torch.float32)
+            encoder.to(device=self.device)
+            try:
+                return self.model.encode(model_input).to(dtype=torch.float32, device="cpu")
+            finally:
+                encoder.to(device="cpu")
+                torch.cuda.empty_cache()
 
         return tiled_scale_multidim(
             pixel_samples,
@@ -271,7 +275,10 @@ class StandaloneVideoVAE:
             )
         samples_in = latent
         output_shape = self.model.decode_output_shape(samples_in.shape)
+        decoder = self.model.decoder
         try:
+            # Stage only the decoder; encoder weights remain in system RAM.
+            decoder.to(device=self.device)
             samples = samples_in.to(device=self.device, dtype=self.dtype)
             # ComfyUI preallocates the final output and lets the decoder write
             # temporal chunks directly into it via output_buffer.
@@ -279,6 +286,7 @@ class StandaloneVideoVAE:
             self.model.decode(samples, output_buffer=pixel_samples)
         except torch.cuda.OutOfMemoryError:
             import gc
+            decoder.to(device="cpu")
             gc.collect()
             torch.cuda.empty_cache()
             if not self.allow_tiled_fallback:
@@ -289,7 +297,12 @@ class StandaloneVideoVAE:
             # overlap = tile / 4 = 2.
             def decode_tile(tile_latent):
                 tile_latent = tile_latent.to(device=self.device, dtype=self.dtype)
-                return self.model.decode(tile_latent).to(dtype=torch.float32)
+                decoder.to(device=self.device)
+                try:
+                    return self.model.decode(tile_latent).to(dtype=torch.float32, device="cpu")
+                finally:
+                    decoder.to(device="cpu")
+                    torch.cuda.empty_cache()
 
             pixel_samples = tiled_scale_multidim(
                 samples_in,
@@ -301,6 +314,9 @@ class StandaloneVideoVAE:
                 output_device="cpu",
                 index_formulas=self.upscale_index_formula,
             )
+        finally:
+            decoder.to(device="cpu")
+            torch.cuda.empty_cache()
 
         # ComfyUI's process_output() followed by decode()'s B,C,T,H,W -> B,T,H,W,C.
         pixel_samples.add_(1.0).div_(2.0).clamp_(0.0, 1.0)
