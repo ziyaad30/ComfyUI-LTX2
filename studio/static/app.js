@@ -175,41 +175,86 @@ async function saveSettings() {
   byId("settings-message").textContent = data.saved ? "Paths saved locally." : "Could not save paths.";
 }
 
-async function startGeneration() {
+function setJobControls(running) {
+  byId("generate").disabled = running || !window.engineReady;
+  byId("i2v-generate").disabled = running || !window.engineReady;
+  byId("cancel").disabled = !running;
+  byId("i2v-cancel").disabled = !running;
+}
+
+function selectMode(mode) {
+  const i2v = mode === "i2v";
+  byId("tab-t2v").classList.toggle("active", !i2v);
+  byId("tab-i2v").classList.toggle("active", i2v);
+  byId("tab-t2v").setAttribute("aria-selected", String(!i2v));
+  byId("tab-i2v").setAttribute("aria-selected", String(i2v));
+  byId("t2v-tab-panel").hidden = i2v;
+  byId("i2v-tab-panel").hidden = !i2v;
+  try { localStorage.setItem("ltx2-studio:mode", mode); } catch (error) {}
+}
+
+async function uploadReferenceImage(file) {
+  if (!file) return;
+  const previewUrl = URL.createObjectURL(file);
+  byId("i2v-image-preview").src = previewUrl;
+  byId("i2v-image-preview-wrap").hidden = false;
+  byId("i2v-image-name").textContent = file.name;
+  window.i2vImagePath = null;
+  byId("i2v-generate").disabled = true;
+  const form = new FormData();
+  form.append("image", file);
+  try {
+    const response = await fetch("/api/upload-image", {method: "POST", body: form});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Image upload failed.");
+    window.i2vImagePath = data.image_path;
+    byId("i2v-generate").disabled = !window.engineReady;
+    addLog("Reference image uploaded: " + file.name, "success");
+  } catch (error) {
+    addLog(error.message, "error");
+    byId("i2v-image-name").textContent = error.message;
+  }
+}
+
+async function startGeneration(mode = "t2v") {
+  const prefix = mode === "i2v" ? "i2v-" : "";
+  if (mode === "i2v" && !window.i2vImagePath) {
+    addLog("Upload a reference image before starting I2V.", "error");
+    return;
+  }
   const payload = {
-    prompt: byId("prompt").value.trim(),
-    steps: Number(byId("steps").value),
-    frame_rate: Number(byId("fps").value),
-    duration_seconds: Number(byId("duration").value),
-    width: Number(byId("width").value),
-    height: Number(byId("height").value),
-    frames: Number(byId("frames").value),
-    seed: Number(byId("seed").value),
+    mode: mode,
+    prompt: byId(prefix + "prompt").value.trim(),
+    steps: Number(byId(prefix + "steps").value),
+    frame_rate: Number(byId(prefix + "fps").value),
+    duration_seconds: Number(byId(prefix + "duration").value),
+    width: Number(byId(prefix + "width").value),
+    height: Number(byId(prefix + "height").value),
+    frames: Number(byId(prefix + "frames").value),
+    seed: Number(byId(prefix + "seed").value)
   };
+  if (mode === "i2v") {
+    payload.image_path = window.i2vImagePath;
+    payload.strength = Number(byId("i2v-strength").value);
+  }
   const response = await fetch("/api/generate", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(payload),
+    body: JSON.stringify(payload)
   });
   const data = await response.json();
-  if (!response.ok) {
-    addLog(data.error || "Generation could not start.", "error");
-    return;
-  }
-
+  if (!response.ok) { addLog(data.error || "Generation could not start.", "error"); return; }
   window.activeJobId = data.job_id;
-  byId("generate").disabled = true;
-  byId("cancel").disabled = false;
+  setJobControls(true);
   byId("job-state").textContent = "QUEUED";
   setProgress(0, "Starting generation");
-  addLog(`Generation queued · ${data.job_id.slice(0, 8)}`);
-
-  const events = new EventSource(`/api/jobs/${data.job_id}/events`);
+  addLog((mode === "i2v" ? "Image-to-video" : "Text-to-video") + " queued · " + data.job_id.slice(0, 8));
+  const events = new EventSource("/api/jobs/" + data.job_id + "/events");
   events.onmessage = (message) => {
     const event = JSON.parse(message.data);
     if (event.type === "status") {
       byId("job-state").textContent = event.status.toUpperCase();
-      addLog(`Job ${event.status}`);
+      addLog("Job " + event.status);
     } else if (event.type === "progress") {
       setProgress(event.percent, event.label);
       if (event.step) byId("metric-step").textContent = event.step;
@@ -219,38 +264,27 @@ async function startGeneration() {
     } else if (event.type === "complete") {
       byId("job-state").textContent = "COMPLETE";
       setProgress(100, "Generation complete");
-      if (event.result.video_url) {
-        byId("result-video").src = event.result.video_url;
-        byId("result-video").hidden = false;
-        byId("video-empty").hidden = true;
-      }
-      if (event.result.audio_url) {
-        byId("result-audio").src = event.result.audio_url;
-        byId("result-audio").hidden = false;
-      }
+      showJobResult(event.result);
+      if (event.result.audio_url) { byId("result-audio").src = event.result.audio_url; byId("result-audio").hidden = false; }
       addLog("Generation completed.", "success");
       events.close();
-      byId("generate").disabled = false;
-      byId("cancel").disabled = true;
+      setJobControls(false);
+      window.i2vImagePath = null;
     } else if (event.type === "cancelled") {
       byId("job-state").textContent = "CANCELLED";
       addLog("Generation interrupted. GPU staging memory released.", "muted");
       events.close();
-      byId("generate").disabled = false;
-      byId("cancel").disabled = true;
+      setJobControls(false);
+      window.i2vImagePath = null;
     } else if (event.type === "error") {
       byId("job-state").textContent = "FAILED";
       addLog(event.error, "error");
       events.close();
-      byId("generate").disabled = false;
-      byId("cancel").disabled = true;
+      setJobControls(false);
+      window.i2vImagePath = null;
     }
   };
-  events.onerror = () => {
-    events.close();
-    byId("generate").disabled = false;
-    byId("cancel").disabled = true;
-  };
+  events.onerror = () => { events.close(); setJobControls(false); };
 }
 
 async function cancelGeneration() {
