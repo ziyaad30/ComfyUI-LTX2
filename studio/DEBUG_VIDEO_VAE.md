@@ -1,17 +1,16 @@
 # LTX-2 Video VAE Debug
 
-A deliberately minimal, isolated VAE test bench on port 5555.
+A minimal VAE-only test bench on port 5555. No sampler, audio, MP4 or unrelated diagnostics.
 
-## Test 001 — VAE encode and decode
+## Test 001 — ComfyUI reference
 
-- Upload one reference image.
-- Apply the same ComfyUI image resize path used by the original working I2V implementation.
-- Encode through ComfyUI's native VAE wrapper.
-- Decode that latent through the same VAE.
-- Show the decoded first frame and compact tensor/timing metrics.
-- Keep image, latent and preview in memory only. No latent files, JSON reports, MP4 files or image files are written.
+Runs the original ComfyUI VAE wrapper for image preprocessing, encode and decode. It retains the reference latent and decoded tensor in server memory only.
 
-This is the known-good reference baseline. The next stage is to replace this reference backend with the standalone implementation and compare the latent and decoded image against this exact baseline. No sampler, audio, MP4, metadata audit or unrelated debug tests belong in this bench.
+## Test 002 — Standalone VAE
+
+Uses the same uploaded image and the same ComfyUI image-resize operation, but loads and runs Studio's `StandaloneVideoVAE` for both encode and decode. When the image and dimensions match Test 001, it calculates actual elementwise latent and decoded-output differences against the retained reference tensors.
+
+Both tests report tensor shapes, dtypes, value ranges and timings, and show the decoded image. No image, latent, report or preview is written to disk. The preview and reference tensors exist only in process memory.
 
 ## Run
 
@@ -20,4 +19,4 @@ git pull origin standalone/ltx2-studio
 python studio/debug_app.py
 ```
 
-Open http://127.0.0.1:5555/.
+Open http://127.0.0.1:5555/. Run Test 001 first, then Test 002 with the same image and dimensions.
