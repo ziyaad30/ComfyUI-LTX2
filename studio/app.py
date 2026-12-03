@@ -198,9 +198,10 @@ def api_status():
             ),
             None,
         )
+    engine_ready = engine._ready if active_job else engine.is_ready(load_settings())
     return jsonify({
         "application": "LTX-2 Studio",
-        "engine_ready": engine.is_ready(load_settings()),
+        "engine_ready": engine_ready,
         "engine_message": engine.status_message(),
         "settings": load_settings(),
         "active_job": active_job,
@@ -230,6 +231,22 @@ def api_output_file(filename: str):
 
 @app.post("/api/generate")
 def api_generate():
+    with jobs_lock:
+        active_job = next(
+            (
+                job for job in jobs.values()
+                if job["status"] in {"queued", "running", "cancelling"}
+            ),
+            None,
+        )
+    if active_job is not None:
+        return jsonify({
+            "error": "A generation is already in progress. Wait for it to finish or stop it before starting another.",
+            "code": "generation_busy",
+            "active_job_id": active_job["id"],
+            "status": active_job["status"],
+        }), 409
+
     if not engine.is_ready(load_settings()):
         return jsonify({
             "error": engine.status_message(),
