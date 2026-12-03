@@ -236,9 +236,6 @@ class LTX2StudioEngine:
         import torch
         import comfy.model_management
 
-        from . import _unused  # noqa: F401
-        del _unused
-
         gguf_handle = None
         gemma_handle = None
         audio_vae = None
