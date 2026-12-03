@@ -13,7 +13,7 @@ Open http://127.0.0.1:5555.
 - Does not change production routes, imports, settings, sampler, or generation code.
 - Reads the existing \`studio/settings.json\` when present, so the configured ComfyUI root and LTX-2 video VAE checkpoint are reused.
 
-## First milestone: reference latent capture
+## Test 002: Video VAE encode + decode
 
 The current \`debug_video_vae.py\` is deliberately a **reference adapter**, not yet the independent replacement. It calls ComfyUI's VAE loader, image upscaler and VAE encode to capture a measured baseline:
 
@@ -21,10 +21,10 @@ The current \`debug_video_vae.py\` is deliberately a **reference adapter**, not 
 - VAE implementation class and dtype;
 - latent shape, dtype, min/max/mean/std;
 - downscale formula and scale/shift metadata;
-- encode time and CUDA allocation before/after;
+- encode and decode times, decoded video tensor shape/dtype/range, and CUDA allocation before/after;
 - a downloadable CPU latent tensor under \`studio/debug_outputs\`.
 
-This baseline is needed to validate the independent implementation numerically. The next milestone is to replace this adapter with a Studio-owned loader/encoder and compare both outputs in memory during the same test run. Do not remove or modify the production ComfyUI path until that comparison passes.
+This baseline validates the complete video VAE round-trip. The next component after this is the video output writer. Do not remove or modify the production ComfyUI path until that comparison passes.
 
 ## Attribution
 
