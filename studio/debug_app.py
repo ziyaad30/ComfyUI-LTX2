@@ -286,7 +286,7 @@ def standalone_roundtrip():
         pixels = comfy.utils.common_upscale(
             image_tensor.movedim(-1, 1), target_width, target_height, "bilinear", "center"
         ).movedim(1, -1)
-        vae = StandaloneVideoVAE(str(checkpoint))
+        vae = StandaloneVideoVAE(str(checkpoint), allow_tiled_fallback=False)
         with torch.inference_mode():
             encoded = vae.encode(pixels[..., :3])
         torch.cuda.synchronize()
