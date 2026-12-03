@@ -261,7 +261,7 @@ class StandaloneVideoVAE:
             try:
                 return self.model.encode(model_input).to(dtype=torch.float32, device="cpu")
             finally:
-                encoder.to(device="cpu")
+                encoder.to(device="cpu", dtype=self.cpu_storage_dtype)
                 torch.cuda.empty_cache()
 
         return tiled_scale_multidim(
@@ -325,7 +325,7 @@ class StandaloneVideoVAE:
                 index_formulas=self.upscale_index_formula,
             )
         finally:
-            decoder.to(device="cpu")
+            decoder.to(device="cpu", dtype=self.cpu_storage_dtype)
             torch.cuda.empty_cache()
 
         # ComfyUI's process_output() followed by decode()'s B,C,T,H,W -> B,T,H,W,C.
