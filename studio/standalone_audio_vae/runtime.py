@@ -2,11 +2,15 @@
 # Adapted from ComfyUI (https://github.com/Comfy-Org/ComfyUI), GPL-3.0.
 # Audio DSP helpers are adapted from TorchAudio and retain their BSD-2-Clause notice.
 from __future__ import annotations
-import json
 from pathlib import Path
 import torch
 from safetensors import safe_open
 from .audio_vae import AudioVAE
+
+# ComfyUI's LTX Audio VAE wrapper uses downscale_ratio=4096 and crops
+# waveform input to a centered multiple of this value before encoding.
+COMFY_AUDIO_INPUT_CROP = 4096
+
 
 class StandaloneAudioVAE:
     """Standalone checkpoint loader and CUDA Audio VAE execution wrapper."""
@@ -39,12 +43,23 @@ class StandaloneAudioVAE:
 
     @torch.inference_mode()
     def encode(self, waveform: torch.Tensor, sample_rate: int = 44100):
-        if self.closed: raise RuntimeError("Audio VAE is closed")
-        return self.model.encode(waveform.to(self.device), sample_rate=sample_rate)
+        if self.closed:
+            raise RuntimeError("Audio VAE is closed")
+        waveform = waveform.to(self.device)
+        if waveform.ndim != 3:
+            raise ValueError(f"Expected waveform [B,C,L], got {tuple(waveform.shape)}")
+        # Match VAE.vae_encode_crop_pixels() in ComfyUI's native wrapper:
+        # crop the temporal dimension to a centered multiple of 4096 samples.
+        length = waveform.shape[-1]
+        cropped_length = (length // COMFY_AUDIO_INPUT_CROP) * COMFY_AUDIO_INPUT_CROP
+        offset = (length % COMFY_AUDIO_INPUT_CROP) // 2
+        waveform = waveform[..., offset:offset + cropped_length].contiguous()
+        return self.model.encode(waveform, sample_rate=sample_rate)
 
     @torch.inference_mode()
     def decode(self, latents: torch.Tensor):
-        if self.closed: raise RuntimeError("Audio VAE is closed")
+        if self.closed:
+            raise RuntimeError("Audio VAE is closed")
         return self.model.decode(latents.to(self.device))
 
     @property
@@ -56,4 +71,5 @@ class StandaloneAudioVAE:
             self.model.to("cpu")
             del self.model
             self.closed = True
-            if torch.cuda.is_available(): torch.cuda.empty_cache()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
