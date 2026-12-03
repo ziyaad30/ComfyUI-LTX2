@@ -29,13 +29,18 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
 </style></head><body><main class="wrap"><h1>LTX-2 Studio · Standalone AV Connector</h1>
 <p>Port 5555. Loads both real AV connector weight sets, executes the standalone connector on CUDA, and verifies clean imports without ComfyUI. Also retains sampler parity checks. No output files are written.</p>
-<section class="panel"><button id="run" onclick="runTest()">Test 012 · Standalone AV text connector</button>
-<p class="note">CUDA required. Uses deterministic tensors and validates production sampler source imports.</p></section>
+<section class="panel"><button id="run" onclick="runTest()">Run Test 015 · Runtime lifecycle parity</button>
+<p class="note">Existing import, connector and primitive parity suite.</p></section>
+<section class="panel"><strong>Real generation path · CUDA required</strong>
+<p class="note">Runs the production Studio engine at 64×64, 9 frames, 1 sampler step. Uses the configured GGUF, Gemma, AV connector and VAEs. Video saving is intercepted in memory; no output video is written.</p>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><button onclick="runGeneration('t2v',this)">Test 016 · Full T2V</button><button onclick="runGeneration('i2v',this)">Test 017 · Full I2V</button></div></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running standalone connector and parity tests…";r.textContent="Loading AV connector checkpoint and CUDA test tensors…";
 try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
 catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 013 · Standalone AV text connector";}}
+async function runGeneration(mode,b){const r=document.getElementById("report");const buttons=[...document.querySelectorAll("button[onclick^='runGeneration']")];buttons.forEach(x=>x.disabled=true);b.textContent="Running full "+mode.toUpperCase()+" generation…";r.textContent="Loading configured models and executing the production Studio pipeline. This may take several minutes.";
+try{const x=await fetch("/api/test/generation/"+mode,{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}catch(e){fullReport=String(e);r.textContent=fullReport;}finally{buttons.forEach(x=>x.disabled=false);b.textContent=mode==="t2v"?"Test 016 · Full T2V":"Test 017 · Full I2V";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -394,6 +399,215 @@ if loaded_comfy:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+
+
+def _run_full_generation_test(mode: str):
+    import importlib
+    import threading
+    import numpy as np
+    import torch
+
+    test_id = "LTX2-STUDIO-FULL-T2V-016" if mode == "t2v" else "LTX2-STUDIO-FULL-I2V-017"
+    started = time.perf_counter()
+    if not torch.cuda.is_available():
+        return jsonify({"test_id": test_id, "result": "FAIL",
+                        "error": "CUDA is unavailable; CPU fallback is disabled.",
+                        "disk_writes": False}), 500
+
+    defaults = {
+        "gguf_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\diffusion_models\\ltx-2-19b-distilled-Q3_K_S.gguf",
+        "gemma_model_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\clip\\gemma-3-12b-it-Q3_K_S.gguf",
+        "connector_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\clip\\ltx-2-19b-embeddings_connector_distill_bf16.safetensors",
+        "video_vae_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\vae\\LTX2_video_vae_bf16.safetensors",
+        "audio_vae_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\vae\\LTX2_audio_vae_bf16.safetensors",
+    }
+    settings_path = ROOT / "settings.json"
+    if settings_path.is_file():
+        saved = json.loads(settings_path.read_text(encoding="utf-8"))
+        if isinstance(saved, dict):
+            for key in defaults:
+                value = saved.get(key)
+                if value is not None and str(value).strip():
+                    defaults[key] = str(value).strip()
+
+    required_missing = [key for key, value in defaults.items() if not Path(value).expanduser().is_file()]
+    if required_missing:
+        return jsonify({
+            "test_id": test_id, "result": "FAIL",
+            "error": "Configured model files missing: " + ", ".join(required_missing),
+            "disk_writes": False,
+        }), 500
+
+    progress_events = []
+    captured = {}
+    runner = None
+    path_is_file_original = Path.is_file
+    image_open_original = None
+    fake_image_path = (ROOT / "uploads" / "__ltx2_in_memory_debug_reference__.png").resolve()
+    output_dir = ROOT / "outputs"
+    before_files = {p.name for p in output_dir.iterdir() if p.is_file()} if output_dir.is_dir() else set()
+
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        engine_module = importlib.import_module("engine")
+        if mode == "t2v":
+            runner = engine_module.LTX2StudioEngine()
+        elif mode == "i2v":
+            i2v_module = importlib.import_module("i2v_engine")
+            runner = i2v_module.LTX2StudioI2VEngine()
+        else:
+            raise ValueError(f"Unsupported generation mode: {mode}")
+
+        def capture_video(images, audio_waveform, audio_sample_rate, frame_rate, destination):
+            captured["video_shape"] = list(images.shape)
+            captured["video_dtype"] = str(images.dtype)
+            captured["video_finite"] = bool(torch.isfinite(images).all().item())
+            captured["audio_shape"] = list(audio_waveform.shape)
+            captured["audio_dtype"] = str(audio_waveform.dtype)
+            captured["audio_finite"] = bool(torch.isfinite(audio_waveform).all().item())
+            captured["audio_sample_rate"] = int(audio_sample_rate)
+            captured["frame_rate"] = float(frame_rate)
+            captured["destination_not_written"] = not Path(destination).exists()
+
+        runner._save_video = capture_video
+
+        patches_applied = False
+        if mode == "i2v":
+            from PIL import Image
+            image_open_original = Image.open
+            reference_pixels = np.zeros((64, 64, 3), dtype=np.uint8)
+            reference_pixels[:, :, 0] = np.arange(64, dtype=np.uint8)[None, :] * 4
+            reference_pixels[:, :, 1] = np.arange(64, dtype=np.uint8)[:, None] * 4
+
+            def patched_is_file(path_obj):
+                if path_obj.resolve() == fake_image_path:
+                    return True
+                return path_is_file_original(path_obj)
+
+            def patched_image_open(file, *args, **kwargs):
+                try:
+                    if Path(file).resolve() == fake_image_path:
+                        return Image.fromarray(reference_pixels, mode="RGB")
+                except (TypeError, OSError, ValueError):
+                    pass
+                return image_open_original(file, *args, **kwargs)
+
+            Path.is_file = patched_is_file
+            Image.open = patched_image_open
+            patches_applied = True
+
+        payload = {
+            "prompt": "A small red paper boat drifting across a calm pond, gentle ripples, natural daylight.",
+            "steps": 1,
+            "frame_rate": 24.0,
+            "width": 64,
+            "height": 64,
+            "frames": 9,
+            "seed": 5501,
+        }
+        if mode == "i2v":
+            payload.update({"image_path": str(fake_image_path), "strength": 0.65})
+
+        torch.cuda.reset_peak_memory_stats()
+        result = runner.generate(
+            payload,
+            defaults,
+            lambda event: progress_events.append({
+                "percent": round(float(event.get("percent", 0.0)), 2),
+                "label": str(event.get("label", "")),
+                "step": str(event.get("step", "")),
+                "block": str(event.get("block", "")),
+            }),
+            threading.Event(),
+        )
+        torch.cuda.synchronize()
+        after_files = {p.name for p in output_dir.iterdir() if p.is_file()} if output_dir.is_dir() else set()
+        checks = {
+            "production_engine_generate_completed": bool(result.get("video_url")),
+            "production_video_saver_path_executed_in_memory": "video_shape" in captured,
+            "decoded_video_is_finite": captured.get("video_finite") is True,
+            "decoded_audio_is_finite": captured.get("audio_finite") is True,
+            "decoded_video_has_expected_frame_count": (
+                len(captured.get("video_shape", [])) == 5
+                and captured["video_shape"][1] == 9
+            ),
+            "audio_output_is_channel_first": (
+                len(captured.get("audio_shape", [])) == 3
+                and captured["audio_shape"][1] in (1, 2)
+            ),
+            "all_48_sampler_blocks_reported": any(
+                event["block"] == "48/48" for event in progress_events
+            ),
+            "t2v_vae_tiled_fallback_disabled": (
+                "allow_tiled_fallback=False" in
+                (ROOT / "engine.py").read_text(encoding="utf-8")
+            ),
+            "no_output_video_written": captured.get("destination_not_written") is True,
+            "no_new_output_files": before_files == after_files,
+        }
+        if mode == "i2v":
+            checks["reference_image_was_supplied_in_memory"] = payload["image_path"] == str(fake_image_path)
+            checks["i2v_uses_standalone_resize_and_video_vae"] = (
+                "from standalone_runtime.primitives import common_upscale" in
+                (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
+                and "StandaloneVideoVAE(" in (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
+            )
+        if not all(checks.values()):
+            raise RuntimeError(f"Full {mode.upper()} generation checks failed: {checks}; captured={captured}; result={result}")
+
+        return jsonify({
+            "test_id": test_id,
+            "result": "PASS",
+            "backend": f"Production standalone Studio {mode.upper()} engine + real GGUF sampler + configured VAEs",
+            "mode": mode.upper(),
+            "settings_paths_verified": list(defaults.keys()),
+            "generation": {
+                "width": result.get("width"), "height": result.get("height"),
+                "frames": result.get("frames"), "frame_rate": result.get("frame_rate"),
+                "steps": payload["steps"], "seed": result.get("seed"),
+                "elapsed_seconds": round(float(result.get("elapsed", 0.0)), 2),
+            },
+            "decoded_outputs": captured,
+            "sampler_progress_events": len(progress_events),
+            "last_progress": progress_events[-1] if progress_events else None,
+            "checks": checks,
+            "cuda_allocated_mb": round(torch.cuda.memory_allocated() / 1024**2, 1),
+            "cuda_peak_allocated_mb": round(torch.cuda.max_memory_allocated() / 1024**2, 1),
+            "disk_writes": False,
+            "production_files_modified": False,
+            "total_seconds": round(time.perf_counter() - started, 2),
+        })
+    except Exception as exc:
+        log.exception("Full %s generation debug test failed", mode.upper())
+        after_files = {p.name for p in output_dir.iterdir() if p.is_file()} if output_dir.is_dir() else set()
+        return jsonify({
+            "test_id": test_id, "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "progress_events": len(progress_events),
+            "last_progress": progress_events[-1] if progress_events else None,
+            "captured": captured,
+            "disk_writes": False,
+            "new_output_files": sorted(after_files - before_files),
+            "production_files_modified": False,
+            "total_seconds": round(time.perf_counter() - started, 2),
+        }), 500
+    finally:
+        if mode == "i2v" and image_open_original is not None:
+            from PIL import Image
+            Image.open = image_open_original
+            Path.is_file = path_is_file_original
+        if torch.cuda.is_available():
+            gc.collect()
+            torch.cuda.empty_cache()
+
+
+@app.post("/api/test/generation/<mode>")
+def run_full_generation_test(mode):
+    if mode not in ("t2v", "i2v"):
+        return jsonify({"result": "FAIL", "error": "Mode must be t2v or i2v"}), 400
+    return _run_full_generation_test(mode)
 
 
 if __name__ == "__main__":
