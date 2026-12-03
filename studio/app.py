@@ -41,7 +41,7 @@ def load_settings() -> dict[str, Any]:
                 settings.update({
                     key: str(value).strip()
                     for key, value in data.items()
-                    if key in DEFAULT_SETTINGS and value is not None
+                    if key in DEFAULT_SETTINGS and value is not None and str(value).strip()
                 })
         except (OSError, json.JSONDecodeError):
             pass
