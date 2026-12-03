@@ -312,7 +312,7 @@ def audio_comfy_roundtrip():
 def audio_standalone_roundtrip():
     import time
     import torch
-    from studio.standalone_audio_vae.runtime import StandaloneAudioVAE
+    from standalone_audio_vae.runtime import StandaloneAudioVAE
     upload = request.files.get("audio")
     if upload is None or not upload.filename:
         return jsonify({"test_id":"LTX2-AUDIO-VAE-STANDALONE-ENCODE-DECODE-002","result":"FAIL","error":"Select the same file used for Test 001."}),400
