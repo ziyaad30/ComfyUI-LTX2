@@ -21,6 +21,9 @@ jobs: dict[str, dict[str, Any]] = {}
 job_events: dict[str, Queue] = {}
 job_cancel: dict[str, threading.Event] = {}
 jobs_lock = threading.Lock()
+system_monitor_lock = threading.Lock()
+nvml_handle = None
+nvml_error = None
 
 
 DEFAULT_SETTINGS = {
@@ -107,6 +110,52 @@ def run_job(job_id: str, payload: dict[str, Any]) -> None:
 @app.get("/")
 def index():
     return render_template("index.html")
+
+
+@app.get("/api/system")
+def api_system():
+    try:
+        import psutil
+        memory = psutil.virtual_memory()
+        cpu_percent = psutil.cpu_percent(interval=None)
+    except ImportError:
+        return jsonify({"error": "System monitor dependency missing. Install requirements.txt."}), 503
+
+    gpu = {"available": False, "error": "NVIDIA telemetry unavailable"}
+    global nvml_handle, nvml_error
+    with system_monitor_lock:
+        if nvml_handle is None and nvml_error is None:
+            try:
+                import pynvml
+                pynvml.nvmlInit()
+                nvml_handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            except Exception as exc:
+                nvml_error = f"{type(exc).__name__}: {exc}"
+
+        if nvml_handle is not None:
+            try:
+                import pynvml
+                gpu_memory = pynvml.nvmlDeviceGetMemoryInfo(nvml_handle)
+                gpu = {
+                    "available": True,
+                    "used_mb": round(gpu_memory.used / (1024 * 1024)),
+                    "total_mb": round(gpu_memory.total / (1024 * 1024)),
+                    "percent": round((gpu_memory.used / gpu_memory.total) * 100, 1),
+                }
+            except Exception as exc:
+                gpu = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
+        elif nvml_error:
+            gpu = {"available": False, "error": nvml_error}
+
+    return jsonify({
+        "gpu": gpu,
+        "ram": {
+            "used_mb": round(memory.used / (1024 * 1024)),
+            "total_mb": round(memory.total / (1024 * 1024)),
+            "percent": round(memory.percent, 1),
+        },
+        "cpu_percent": round(cpu_percent, 1),
+    })
 
 
 @app.get("/api/status")
