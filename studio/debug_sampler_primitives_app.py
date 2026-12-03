@@ -75,7 +75,7 @@ def health():
 @app.post("/api/test")
 def run_test():
     import torch
-    test_id = "LTX2-STUDIO-COMFY-DEPENDENCY-AUDIT-004"
+    test_id = "LTX2-STUDIO-MODEL-MANAGEMENT-PARITY-005"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -93,6 +93,11 @@ def run_test():
             apply_rotary_emb as comfy_apply_rotary_emb,
         )
         from comfy.utils import reshape_mask as comfy_reshape_mask
+        import comfy.model_management as comfy_mm
+        from standalone_runtime.model_management import (
+            intermediate_device as standalone_intermediate_device,
+            release_cuda_cache as standalone_release_cuda_cache,
+        )
         from standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
         from standalone_runtime.rope import (
             generate_freq_grid_np as standalone_generate_freq_grid_np,
@@ -104,7 +109,18 @@ def run_test():
         source = (REPO_ROOT / "block_swap_beta_sampler.py").read_text(encoding="utf-8")
         engine_source = (ROOT / "engine.py").read_text(encoding="utf-8")
         i2v_source = (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
+        expected_intermediate = comfy_mm.intermediate_device()
+        actual_intermediate = standalone_intermediate_device(
+            gpu_only=bool(getattr(comfy_mm.args, "gpu_only", False))
+        )
+        registered_comfy_models = len(getattr(comfy_mm, "current_loaded_models", ()))
         checks = {
+            "intermediate_device_matches_comfy_policy": actual_intermediate == expected_intermediate,
+            "standalone_latent_device_is_not_inference_fallback": (
+                actual_intermediate.type in ("cpu", "cuda")
+                and torch.cuda.is_available()
+            ),
+            "comfy_model_registry_empty_in_studio_test_process": registered_comfy_models == 0,
             "sampler_uses_standalone_patchifiers": "from .studio.standalone_runtime.primitives import AudioPatchifier, SymmetricPatchifier, latent_to_pixel_coords" in source,
             "sampler_uses_standalone_mask_reshape": "from .studio.standalone_runtime.primitives import reshape_mask" in source,
             "sampler_uses_standalone_timestep_embedding": source.count("from .studio.standalone_runtime.primitives import get_timestep_embedding") >= 2,
@@ -182,12 +198,18 @@ def run_test():
         tolerance = 1e-6
         checks.update({f"{name}_within_tolerance": value <= tolerance for name, value in diffs.items()})
         if not all(checks.values()):
-            raise RuntimeError(f"Sampler primitive parity failed: checks={checks}, differences={diffs}")
+            raise RuntimeError(f"Standalone model-management parity failed: checks={checks}, differences={diffs}")
+        # Exercise standalone cache release after the parity tensors have been used.
+        standalone_release_cuda_cache()
+        torch.cuda.synchronize()
         return jsonify({
             "test_id": test_id,
             "result": "PASS",
-            "backend": "Standalone AV sampler RoPE + utility primitives vs installed ComfyUI references",
+            "backend": "Standalone model-management policy + AV sampler parity vs installed ComfyUI",
             "comfyui_root": str(comfy_root),
+            "intermediate_device": str(actual_intermediate),
+            "comfy_intermediate_device": str(expected_intermediate),
+            "comfy_registered_models": registered_comfy_models,
             "device": torch.cuda.get_device_name(0),
             "numerical_tolerance": tolerance,
             "max_abs_differences": diffs,
