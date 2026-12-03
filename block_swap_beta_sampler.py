@@ -220,13 +220,13 @@ class GGUFBlockWeights:
         k = self.rms_norm(k, f"{module}.k_norm.weight", NORM_EPS)
 
         if q_pe is not None:
-            from comfy.ldm.lightricks.model import apply_rotary_emb
+            from .studio.standalone_runtime.rope import apply_rotary_emb
             q = apply_rotary_emb(q, q_pe)
         if k_pe is not None:
-            from comfy.ldm.lightricks.model import apply_rotary_emb
+            from .studio.standalone_runtime.rope import apply_rotary_emb
             k = apply_rotary_emb(k, k_pe)
         elif q_pe is not None:
-            from comfy.ldm.lightricks.model import apply_rotary_emb
+            from .studio.standalone_runtime.rope import apply_rotary_emb
             k = apply_rotary_emb(k, q_pe)
 
         batch, q_tokens, _ = q.shape
@@ -457,9 +457,7 @@ class GGUFBlockWeights:
 
 def _rope(coords, dim, heads, max_pos):
     # Match ComfyUI's LTXBaseModel._precompute_freqs_cis implementation.
-    # apply_rotary_emb expects (rotation_matrix, split_mode), not separate
-    # cosine/sine tensors.
-    from comfy.ldm.lightricks.model import (
+    from .studio.standalone_runtime.rope import (
         generate_freq_grid_np,
         generate_freqs,
         freqs_cis_matrix,
