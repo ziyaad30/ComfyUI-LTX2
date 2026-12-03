@@ -400,7 +400,8 @@ class LTX2StudioEngine:
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 84, "Decoding audio with the separate audio VAE")
-            audio_decoded = audio_vae.decode(sampled_audio["samples"])
+            with torch.inference_mode():
+                audio_decoded = audio_vae.decode(sampled_audio["samples"])
             audio_waveform = audio_decoded.movedim(-1, 1).to(device="cpu")
             audio_sample_rate = int(audio_vae.first_stage_model.output_sample_rate)
             self._output_dir.mkdir(parents=True, exist_ok=True)
@@ -419,7 +420,8 @@ class LTX2StudioEngine:
                 str(Path(settings["video_vae_path"]).expanduser()),
                 audio=False,
             )
-            video_images = video_vae.decode(sampled_video["samples"])
+            with torch.inference_mode():
+                video_images = video_vae.decode(sampled_video["samples"])
             video_path = self._output_dir / f"{output_id}.mp4"
             self._save_video(video_images, frame_rate, video_path)
             del video_images, video_vae
