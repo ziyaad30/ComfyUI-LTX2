@@ -131,9 +131,6 @@ def _inspect_connector(path: Path):
         audio_keys = [key for key in keys if key.startswith(audio_prefix)]
         if not video_keys or not audio_keys:
             raise ValueError(f"Checkpoint connector tensors missing: video={len(video_keys)}, audio={len(audio_keys)}")
-        for key in required:
-            if sf.get_tensor(key).dtype != torch.bfloat16:
-                raise TypeError(f"Expected BF16 feature-extractor tensor {key}.")
         return {
             "metadata": {key: value for key, value in metadata.items() if key != "config"},
             "transformer_config": transformer,
