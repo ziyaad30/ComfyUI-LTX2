@@ -1,31 +1,27 @@
-# Video VAE Debug Bench
+# LTX-2 Video VAE Debug Bench
 
-Run from the repository root, using the same Python environment as the Studio app:
+The isolated debug app runs on port 5555 and does not modify the production Studio app.
 
-    python studio/debug_app.py
+## Test 003: in-memory MP4 video writer
 
-Open http://127.0.0.1:5555.
+The bench uses the verified ComfyUI reference VAE path to encode the uploaded image and decode its latent to RGB frames. It then tests a Studio-owned PyAV/libx264 MP4 writer.
 
-## Isolation
+- H.264 video at 24 fps in an MP4 container.
+- Decoded frames are encoded directly from memory.
+- The MP4 is returned to the browser for preview.
+- The report includes frame count, dimensions, byte count, SHA-256 and mux time.
+- No latent, uploaded image, JSON report or MP4 file is written to disk. The preview exists only in server memory and is replaced by the next test.
+- **Copy all** copies the complete JSON report.
 
-- Does not import \`studio/app.py\`, \`engine.py\`, or \`i2v_engine.py\`.
-- Uses its own Flask app and listens only on 127.0.0.1:5555.
-- Does not change production routes, imports, settings, sampler, or generation code.
-- Reads the existing \`studio/settings.json\` when present, so the configured ComfyUI root and LTX-2 video VAE checkpoint are reused.
+## Run
 
-## Test 002: Video VAE encode + decode
+```bash
+git pull origin standalone/ltx2-studio
+python studio/debug_app.py
+```
 
-The current \`debug_video_vae.py\` is deliberately a **reference adapter**, not yet the independent replacement. It calls ComfyUI's VAE loader, image upscaler and VAE encode to capture a measured baseline:
-
-- source and resized pixel dimensions;
-- VAE implementation class and dtype;
-- latent shape, dtype, min/max/mean/std;
-- downscale formula and scale/shift metadata;
-- encode and decode times, decoded video tensor shape/dtype/range, and CUDA allocation before/after;
-- a downloadable CPU latent tensor under \`studio/debug_outputs\`.
-
-This baseline validates the complete video VAE round-trip. The next component after this is the video output writer. Do not remove or modify the production ComfyUI path until that comparison passes.
+Open http://127.0.0.1:5555/.
 
 ## Attribution
 
-The temporary reference path uses ComfyUI's VAE loading, image-upscaling and model-management APIs. Credit: [ComfyUI](https://github.com/comfyanonymous/ComfyUI), licensed under GPL-3.0. No ComfyUI source implementation has been copied into this debug bench; the code calls the installed APIs for reference measurements.
+The VAE loader, image preprocessing and encode/decode remain a temporary ComfyUI reference adapter. Test 003 replaces only video muxing with a Studio-owned PyAV/libx264 in-memory writer. ComfyUI is credited for the reference VAE path.
