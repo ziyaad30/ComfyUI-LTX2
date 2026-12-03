@@ -58,9 +58,12 @@
           </div>
         </div>
 
-        <button id="generate" class="primary-button" disabled>
-          <span>Generate</span><span aria-hidden="true">↗</span>
-        </button>
+        <div class="generation-actions">
+          <button id="generate" class="primary-button" disabled>
+            <span>Generate</span><span aria-hidden="true">↗</span>
+          </button>
+          <button id="cancel" class="cancel-button" disabled>Stop generation</button>
+        </div>
         <p id="engine-message" class="helper-text">Checking inference engine...</p>
       </section>
 
