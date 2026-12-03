@@ -47,6 +47,12 @@ Open http://127.0.0.1:5555. Test 006 independently inspects the configured VAE c
 
 ### Test 009 — ComfyUI LTX-2 VAE config parity
 
-Compares the checkpoint's embedded VAE config against ComfyUI's LTX-2 VAE v2 definition (VideoVAE.get_default_config(version=2)) without importing ComfyUI or reading tensor weights. This is the source-of-truth config audit before implementing the standalone VAE.
+Checks the checkpoint's embedded VAE config. ComfyUI's loader passes this metadata config into VideoVAE(version=2, config=vae_config), overriding defaults; the upstream v2 default for timestep_conditioning is True, while this checkpoint explicitly sets it to False. The audit reports that distinction.
 
 Reference implementation: [ComfyUI causal_video_autoencoder.py](https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/ldm/lightricks/vae/causal_video_autoencoder.py). The architecture and configuration are being independently implemented in Studio; ComfyUI is credited as the reference.
+
+### Test 010 — Standalone video VAE model parity
+
+The standalone PyTorch VAE implementation is ported into studio/standalone_video_vae/ with no ComfyUI runtime imports. It retains the LTX-2 module graph and uses the checkpoint's embedded config. Test 010 constructs the real model on PyTorch's meta device and compares every state-dict key and shape against the checkpoint without loading weights or allocating the 1.22B parameters. This is the first executable architecture parity check before implementing streamed CUDA weight loading and encode/decode.
+
+The port is derived from ComfyUI and carries its GPL-3.0 license and attribution in the package directory. ComfyUI runtime memory-management calls have been replaced with PyTorch/CUDA equivalents. The production app remains untouched.
