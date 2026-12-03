@@ -24,7 +24,7 @@ The current \`debug_video_vae.py\` is deliberately a **reference adapter**, not 
 - encode time and CUDA allocation before/after;
 - a downloadable CPU latent tensor under \`studio/debug_outputs\`.
 
-This baseline is needed to validate the independent implementation numerically. The next milestone is to replace this adapter with a Studio-owned loader/encoder and compare its output against the saved reference latent. Do not remove or modify the production ComfyUI path until that comparison passes.
+This baseline is needed to validate the independent implementation numerically. The next milestone is to replace this adapter with a Studio-owned loader/encoder and compare both outputs in memory during the same test run. Do not remove or modify the production ComfyUI path until that comparison passes.
 
 ## Attribution
 
