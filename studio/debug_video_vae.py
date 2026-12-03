@@ -38,8 +38,8 @@ def encode_reference_image(
     import comfy.sd
     import comfy.utils
 
-    vae = None
-    state_dict = None
+    vae = state_dict = encoded = latent_cpu = latent_float = None
+    pixels = image_tensor = rgb = None
     try:
         vae_path = Path(settings["video_vae_path"]).expanduser()
         if not vae_path.is_file():
@@ -139,10 +139,8 @@ def encode_reference_image(
         )
         return report
     finally:
-        for name in ("encoded", "latent_cpu", "latent_float", "pixels", "image_tensor", "rgb"):
-            if name in locals():
-                del locals()[name]
-        del vae, state_dict
+        vae = state_dict = encoded = latent_cpu = latent_float = None
+        pixels = image_tensor = rgb = None
         gc.collect()
         try:
             comfy.model_management.unload_all_models()
