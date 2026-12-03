@@ -621,6 +621,13 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
                 self._staged_tables[name] = staged
                 self._staged_bytes += int(staged.numel() * staged.element_size())
 
+        for table_name in table_names:
+            name = self.prefix + table_name
+            values, dims, _ = _dense_array(self.reader, name)
+            staged = values.reshape(int(dims[1]), int(dims[0])).to(device="cuda", dtype=torch.float32)
+            self._staged_tables[name] = staged
+            self._staged_bytes += int(staged.numel() * staged.element_size())
+
         expected_linears = 28
         if len(self._staged_linears) != expected_linears:
             self.release()
