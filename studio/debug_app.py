@@ -40,7 +40,11 @@ async function runTest(){
  const button=document.getElementById("run"),report=document.getElementById("report");
  button.disabled=true;button.textContent="Checking projection schema…";report.textContent="Reading safetensors header…";
  try{const response=await fetch("/api/test/projection-schema",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({connector_path:document.getElementById("connector").value})});
- const result=await response.json();fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ const body=await response.text();
+ let result;
+ try{result=JSON.parse(body);}
+ catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON. Check that the updated debug_app.py is running. Response: "+body.slice(0,180).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Inspect connector checkpoint";}
 }
@@ -110,12 +114,12 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"app": "LTX-2.3 connector checkpoint inventory",
+    return jsonify({"app": "LTX-2.3 V2 projection schema test",
                     "test_id": "LTX23-PROJECTION-SCHEMA-001",
                     "disk_writes": False})
 
 
-@app.post("/api/test/connector-inventory")
+@app.post("/api/test/projection-schema")
 def connector_inventory_test():
     started = time.perf_counter()
     try:
@@ -131,7 +135,7 @@ def connector_inventory_test():
             "production_files_modified": False,
         })
     except Exception as exc:
-        log.exception("Projection schema validation failed")
+        log.error("Projection schema validation failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-CONNECTOR-INVENTORY-001",
             "result": "FAIL",
