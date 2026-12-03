@@ -135,7 +135,7 @@ class StandaloneVideoVAE:
     crop_input = True
     not_video = False
 
-    def __init__(self, checkpoint_path: str, allow_tiled_fallback: bool = True):
+    def __init__(self, checkpoint_path: str, allow_tiled_fallback: bool = True, cpu_storage_dtype: torch.dtype | None = None):
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is required; CPU inference fallback is disabled.")
         self.allow_tiled_fallback = bool(allow_tiled_fallback)
@@ -189,12 +189,12 @@ class StandaloneVideoVAE:
             if mismatches:
                 raise RuntimeError(f"VAE checkpoint shape mismatch: {mismatches[:8]}")
 
-            model = model.to_empty(device="cpu").to(dtype=self.dtype).eval()
+            model = model.to_empty(device="cpu").to(dtype=self.cpu_storage_dtype).eval()
             state = model.state_dict()
             with torch.no_grad():
                 for key, target in state.items():
                     source = checkpoint.get_tensor(key)
-                    target.copy_(source.to(device="cpu", dtype=self.dtype))
+                    target.copy_(source.to(device="cpu", dtype=self.cpu_storage_dtype))
                     del source
             del state
 
@@ -232,7 +232,7 @@ class StandaloneVideoVAE:
         encoder = self.model.encoder
         try:
             # Stage only the encoder; all decoder weights remain in system RAM.
-            encoder.to(device=self.device)
+            encoder.to(device=self.device, dtype=self.dtype)
             # ComfyUI keeps input on the intermediate device and lets the
             # chunked encoder move each temporal chunk to the compute device.
             pixels_in = (pixel_samples * 2.0 - 1.0).to(dtype=self.dtype)
@@ -240,7 +240,7 @@ class StandaloneVideoVAE:
             return encoded.to(device="cpu", dtype=torch.float32)
         except torch.cuda.OutOfMemoryError:
             import gc
-            encoder.to(device="cpu")
+            encoder.to(device="cpu", dtype=self.cpu_storage_dtype)
             gc.collect()
             torch.cuda.empty_cache()
             if not self.allow_tiled_fallback:
@@ -285,7 +285,7 @@ class StandaloneVideoVAE:
         decoder = self.model.decoder
         try:
             # Stage only the decoder; encoder weights remain in system RAM.
-            decoder.to(device=self.device)
+            decoder.to(device=self.device, dtype=self.dtype)
             samples = samples_in.to(device=self.device, dtype=self.dtype)
             # ComfyUI preallocates the final output and lets the decoder write
             # temporal chunks directly into it via output_buffer.
@@ -293,7 +293,7 @@ class StandaloneVideoVAE:
             self.model.decode(samples, output_buffer=pixel_samples)
         except torch.cuda.OutOfMemoryError:
             import gc
-            decoder.to(device="cpu")
+            decoder.to(device="cpu", dtype=self.cpu_storage_dtype)
             gc.collect()
             torch.cuda.empty_cache()
             if not self.allow_tiled_fallback:
