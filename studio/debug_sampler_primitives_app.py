@@ -132,7 +132,7 @@ runner._configure_imports({})
 sampler = runner._core("block_swap_beta_sampler")
 runtime = runner._core("runtime_model")
 loaded_comfy = [name for name in sys.modules if name == "comfy" or name.startswith("comfy.")]
-print(json.dumps({
+print("LTX2_IMPORT_SMOKE_JSON=" + json.dumps({
     "engine_imported": True,
     "i2v_engine_imported": True,
     "sampler_imported": sampler.__name__,
@@ -159,7 +159,18 @@ if loaded_comfy:
                 "Comfy-free production import smoke test failed: "
                 + (smoke.stderr or smoke.stdout)[-1800:]
             )
-        import_report = json.loads(smoke.stdout.strip().splitlines()[-1])
+        smoke_marker = "LTX2_IMPORT_SMOKE_JSON="
+        smoke_lines = [
+            line.split(smoke_marker, 1)[1]
+            for line in smoke.stdout.splitlines()
+            if smoke_marker in line
+        ]
+        if not smoke_lines:
+            raise RuntimeError(
+                "Clean-process import test produced no JSON report. "
+                f"stdout={smoke.stdout[-1200:]!r}; stderr={smoke.stderr[-1800:]!r}"
+            )
+        import_report = json.loads(smoke_lines[-1])
         checks = {
             "production_engines_import_without_comfyui": import_report["engine_imported"] and import_report["i2v_engine_imported"],
             "production_sampler_and_runtime_import_without_comfyui": bool(import_report["sampler_imported"] and import_report["runtime_imported"]),
