@@ -515,6 +515,9 @@ def _run_full_generation_test(mode: str):
         if mode == "i2v":
             payload.update({"image_path": str(fake_image_path), "strength": 0.65})
 
+        comfy_modules_before = {
+            name for name in sys.modules if name == "comfy" or name.startswith("comfy.")
+        }
         torch.cuda.reset_peak_memory_stats()
         result = runner.generate(
             payload,
@@ -542,8 +545,27 @@ def _run_full_generation_test(mode: str):
                 len(captured.get("audio_shape", [])) == 3
                 and captured["audio_shape"][1] in (1, 2)
             ),
+            "gemma_prompt_encoding_completed": any(
+                "Encoding prompt with Gemma" in event["label"] for event in progress_events
+            ),
+            "av_connector_stage_completed": any(
+                "connectors" in event["label"].lower() for event in progress_events
+            ),
             "all_48_sampler_blocks_reported": any(
                 event["block"] == "48/48" for event in progress_events
+            ),
+            "audio_vae_decode_stage_completed": any(
+                "Decoding audio" in event["label"] for event in progress_events
+            ),
+            "video_vae_decode_stage_completed": any(
+                "video VAE" in event["label"] for event in progress_events
+            ),
+            "generation_did_not_import_comfy_modules": not (
+                {
+                    name for name in sys.modules
+                    if (name == "comfy" or name.startswith("comfy."))
+                    and name not in comfy_modules_before
+                }
             ),
             "t2v_vae_tiled_fallback_disabled": (
                 "allow_tiled_fallback=False" in
@@ -558,6 +580,9 @@ def _run_full_generation_test(mode: str):
         }
         if mode == "i2v":
             checks["reference_image_was_supplied_in_memory"] = payload["image_path"] == str(fake_image_path)
+            checks["reference_image_encoding_stage_completed"] = any(
+                "Encoding reference image" in event["label"] for event in progress_events
+            )
             checks["i2v_uses_standalone_resize_and_video_vae"] = (
                 "from standalone_runtime.primitives import common_upscale" in
                 (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
