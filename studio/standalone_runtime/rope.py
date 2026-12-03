@@ -101,26 +101,30 @@ def freqs_cis_matrix(
 
 
 def apply_rotary_emb(input_tensor: torch.Tensor, freqs_cis):
-    """Pure-PyTorch equivalent of ComfyUI's LTX apply_rotary_emb."""
+    """Pure-PyTorch equivalent of ComfyUI's LTX apply_rotary_emb.
+
+    Mirrors its training-path tensor layout exactly. This is mathematically
+    equivalent to the fused quantized inference kernels for ordinary tensors.
+    """
     rotation_matrix, split_pe = freqs_cis
     original_shape = input_tensor.shape
-    if rotation_matrix.ndim != 6 or rotation_matrix.shape[-2:] != (2, 2):
-        raise ValueError(f"Unexpected LTX RoPE matrix shape: {tuple(rotation_matrix.shape)}")
-    reshaped = input_tensor.reshape(
+    input_tensor = input_tensor.reshape(
         input_tensor.shape[0], input_tensor.shape[1], rotation_matrix.shape[2], -1
     )
+
     if split_pe:
-        paired = reshaped.reshape(*reshaped.shape[:-1], 2, -1).movedim(-2, -1)
-        first = paired[..., 0]
-        second = paired[..., 1]
-        out_first = rotation_matrix[..., 0, 0] * first + rotation_matrix[..., 1, 0] * second
-        out_second = rotation_matrix[..., 0, 1] * first + rotation_matrix[..., 1, 1] * second
-        output = torch.stack((out_first, out_second), dim=-1).reshape(reshaped.shape)
+        paired = input_tensor.reshape(
+            *input_tensor.shape[:-1], 2, -1
+        ).movedim(-2, -1).unsqueeze(-2)
     else:
-        paired = reshaped.reshape(*reshaped.shape[:-1], -1, 2)
-        first = paired[..., 0]
-        second = paired[..., 1]
-        out_first = rotation_matrix[..., 0, 0] * first + rotation_matrix[..., 1, 0] * second
-        out_second = rotation_matrix[..., 0, 1] * first + rotation_matrix[..., 1, 1] * second
-        output = torch.stack((out_first, out_second), dim=-1).reshape(reshaped.shape)
+        paired = input_tensor.reshape(*input_tensor.shape[:-1], -1, 1, 2)
+
+    paired = paired.to(rotation_matrix.dtype)
+    output = (
+        rotation_matrix[..., 0] * paired[..., 0]
+        + rotation_matrix[..., 1] * paired[..., 1]
+    )
+    if split_pe:
+        output = output.movedim(-1, -2)
+    output = output.reshape(input_tensor.shape).type_as(input_tensor)
     return output.reshape(original_shape)
