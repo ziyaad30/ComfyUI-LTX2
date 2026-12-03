@@ -38,8 +38,8 @@ The sampler's AV math and the existing ComfyUI nodes are not modified by the Stu
 
 ## Experimental Video VAE debug bench
 
-The production app remains untouched. To run the isolated reference encoder on port 5555:
+The production app remains untouched. To run the isolated debug bench on port 5555:
 
     python studio/debug_app.py
 
-Open http://127.0.0.1:5555. See [DEBUG_VIDEO_VAE.md](DEBUG_VIDEO_VAE.md) for the reference capture and attribution details. This first step records ComfyUI's current latent output so a Studio-owned encoder can be compared against it.
+Open http://127.0.0.1:5555. Test 006 independently inspects the configured VAE checkpoint's safetensors metadata without importing ComfyUI or loading its weights. It reports tensor names, shapes, dtypes and key groups. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. No intermediate files are written.
