@@ -112,10 +112,9 @@ class LTX2NativeBlockSwapSampler:
             tuple(audio_template.shape), generator=generator, device=device, dtype=torch.float32
         )
         context = context.to(device=device, dtype=torch.float32)
-        # Keep the mask boolean: LTXAVModel._prepare_attention_mask converts it to the
-        # correctly broadcast additive mask [B, 1, 1, T]. Casting to float here
-        # bypasses that conversion and silently breaks text attention.
-        attention_mask = attention_mask.to(device=device)
+        # LTXAVModel._prepare_attention_mask computes (mask - 1), so its
+        # native forward path requires a float 0/1 mask, not bool.
+        attention_mask = attention_mask.to(device=device, dtype=torch.float32)
 
         trimmer = getattr(model, "_ltx2_working_set_trimmer", None)
         temporary_trim_hooks = []
