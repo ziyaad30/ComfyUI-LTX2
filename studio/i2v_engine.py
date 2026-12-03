@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import gc
 import math
 import time
 import uuid
@@ -26,7 +25,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
 
         import numpy as np
         import torch
-        import comfy.model_management
+        from standalone_runtime.model_management import intermediate_device, collect_runtime_garbage
         from standalone_runtime.primitives import common_upscale
         from standalone_video_vae.runtime import StandaloneVideoVAE
         from PIL import Image
@@ -139,8 +138,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 close_llm()
             gemma_handle = None
             del llm
-            gc.collect()
-            torch.cuda.empty_cache()
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 5, "Loading audio VAE and preparing AV latents")
@@ -148,7 +146,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 str(Path(settings["audio_vae_path"]).expanduser()),
                 audio=True,
             )
-            latent_device = comfy.model_management.intermediate_device()
+            latent_device = intermediate_device()
             video_latent = {
                 "samples": torch.zeros(
                     (
@@ -180,10 +178,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             }
             del audio_vae
             audio_vae = None
-            gc.collect()
-            comfy.model_management.unload_all_models()
-            comfy.model_management.soft_empty_cache()
-            torch.cuda.empty_cache()
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 5.5, "Encoding reference image with the LTX-2 video VAE")
@@ -197,7 +192,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             target_width = latent_samples.shape[-1] * int(width_scale_factor)
             target_height = latent_samples.shape[-2] * int(height_scale_factor)
             image_tensor = torch.from_numpy(reference_image).to(dtype=torch.float32).div_(255.0).unsqueeze(0)
-            image_tensor = image_tensor.to(device=comfy.model_management.intermediate_device())
+            image_tensor = image_tensor.to(device=intermediate_device())
             pixels = common_upscale(
                 image_tensor.movedim(-1, 1), target_width, target_height, "bilinear", "center"
             ).movedim(1, -1)
@@ -225,10 +220,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             video_vae.close()
             del video_vae
             video_vae = None
-            gc.collect()
-            comfy.model_management.unload_all_models()
-            comfy.model_management.soft_empty_cache()
-            torch.cuda.empty_cache()
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 6, "Starting Beta-parity AV block-swap sampler")
@@ -271,10 +263,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             audio_vae.close()
             del audio_vae
             audio_vae = None
-            gc.collect()
-            comfy.model_management.unload_all_models()
-            comfy.model_management.soft_empty_cache()
-            torch.cuda.empty_cache()
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 91, "Decoding video with standalone Video VAE")
@@ -299,10 +288,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 video_path,
             )
             del video_images
-            gc.collect()
-            comfy.model_management.unload_all_models()
-            comfy.model_management.soft_empty_cache()
-            torch.cuda.empty_cache()
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             elapsed = time.perf_counter() - started
@@ -343,10 +329,8 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                         pass
             del gemma_handle, audio_vae, video_vae
             del video_latent, audio_latent, sampled_video, sampled_audio, gguf_handle
-            gc.collect()
             try:
-                comfy.model_management.unload_all_models()
+                collect_runtime_garbage()
             except Exception:
-                pass
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+                import logging
+                logging.getLogger("LTX2Studio").exception("Standalone runtime cleanup failed")
