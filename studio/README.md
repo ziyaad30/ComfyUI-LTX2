@@ -62,3 +62,20 @@ Test 010 explicitly recognizes three legacy checkpoint-only statistics buffers (
 ### Test 011 — Standalone CUDA VAE weight load and decode
 
 Loads all active checkpoint tensors directly into the standalone PyTorch VAE on CUDA and runs a minimal 1×128×1×2×2 latent decode. The GTX 1650 uses FP16 compute because Turing does not provide native BF16 arithmetic; source checkpoint tensors remain BF16 and are converted during transfer. A 512 MiB free-VRAM reserve is required before allocation. The test has no CPU fallback, writes no intermediate files, and reports tensor reads, output shape/finite status, and CUDA memory use. If the VRAM preflight fails, it exits before allocating the model.
+
+## Standalone video VAE in the production app
+
+The production T2V video decode and I2V reference-image encode/final decode now
+use `studio/standalone_video_vae/runtime.py`, not `comfy.sd.VAE`. It reads the
+same checkpoint config and active weights, loads them onto CUDA as FP16 for
+GTX 1650 compatibility, and returns Comfy-compatible video tensor layouts and
+[0,1] pixels. CUDA inference is mandatory; there is no CPU fallback. Weighted
+spatiotemporal overlap tiling keeps large video frames from requiring one
+untiled activation allocation. The ComfyUI-derived VAE architecture and tiling
+routine are credited in `standalone_video_vae/NOTICE.md` and distributed under
+GPL-3.0-or-later.
+
+Audio VAE loading/decoding, the sampler, image resizing, and the existing video
+writer are unchanged in this step. The production Flask routes in `app.py`
+remain unchanged; its existing engine calls now route video VAE work through
+the standalone implementation.
