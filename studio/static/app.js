@@ -271,19 +271,19 @@ async function startGeneration(mode = "t2v") {
       addLog("Generation completed.", "success");
       events.close();
       setJobControls(false);
-      window.i2vImagePath = null;
+      
     } else if (event.type === "cancelled") {
       byId("job-state").textContent = "CANCELLED";
       addLog("Generation interrupted. GPU staging memory released.", "muted");
       events.close();
       setJobControls(false);
-      window.i2vImagePath = null;
+      
     } else if (event.type === "error") {
       byId("job-state").textContent = "FAILED";
       addLog(event.error, "error");
       events.close();
       setJobControls(false);
-      window.i2vImagePath = null;
+      
     }
   };
   events.onerror = () => { events.close(); setJobControls(false); };
