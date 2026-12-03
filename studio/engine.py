@@ -181,10 +181,9 @@ class LTX2StudioEngine:
         del audio, pcm, torch
 
     @staticmethod
-    def _save_video(images, frame_rate: float, path: Path) -> None:
-        import av
-        import numpy as np
+    def _save_video(images, audio_waveform, audio_sample_rate: int, frame_rate: float, path: Path) -> None:
         import torch
+        from comfy_api.latest import InputImpl, Types
 
         frames = images.detach().to(device="cpu", dtype=torch.float32)
         if frames.ndim == 5:
@@ -195,34 +194,31 @@ class LTX2StudioEngine:
                 f"{tuple(frames.shape)}"
             )
 
-        rate = Fraction(str(float(frame_rate))).limit_denominator(1001)
-        container = av.open(str(path), mode="w")
-        try:
-            try:
-                stream = container.add_stream("libx264", rate=rate)
-                stream.options = {"crf": "18", "preset": "ultrafast"}
-            except Exception:
-                stream = container.add_stream("mpeg4", rate=rate)
-            stream.width = int(frames.shape[2])
-            stream.height = int(frames.shape[1])
-            stream.pix_fmt = "yuv420p"
+        waveform = audio_waveform.detach().to(device="cpu", dtype=torch.float32)
+        if waveform.ndim != 3:
+            raise RuntimeError(
+                f"Audio VAE returned an unsupported waveform shape: {tuple(waveform.shape)}"
+            )
 
-            for tensor_frame in frames:
-                frame_array = tensor_frame.clamp(0.0, 1.0).mul(255.0)
-                frame_array = frame_array.to(torch.uint8).contiguous().numpy()
-                if frame_array.shape[-1] == 4:
-                    frame_array = frame_array[:, :, :3]
-                frame = av.VideoFrame.from_ndarray(
-                    np.ascontiguousarray(frame_array),
-                    format="rgb24",
-                )
-                for packet in stream.encode(frame):
-                    container.mux(packet)
-            for packet in stream.encode():
-                container.mux(packet)
-        finally:
-            container.close()
-        del frames, torch
+        audio = {
+            "waveform": waveform,
+            "sample_rate": int(audio_sample_rate),
+        }
+        video = InputImpl.VideoFromComponents(
+            Types.VideoComponents(
+                images=frames.unsqueeze(0),
+                audio=audio,
+                frame_rate=Fraction(str(float(frame_rate))).limit_denominator(1001),
+            )
+        )
+        video.save_to(
+            str(path),
+            format=Types.VideoContainer("mp4"),
+            codec=Types.VideoCodec("h264"),
+            crf=18,
+            preset="ultrafast",
+        )
+        del frames, waveform, audio, video, torch
 
     def generate(
         self,
@@ -407,7 +403,7 @@ class LTX2StudioEngine:
             self._output_dir.mkdir(parents=True, exist_ok=True)
             audio_path = self._output_dir / f"{output_id}.wav"
             self._save_audio(audio_waveform, audio_sample_rate, audio_path)
-            del audio_decoded, audio_waveform, audio_vae
+            del audio_decoded, audio_vae
             audio_vae = None
             gc.collect()
             comfy.model_management.unload_all_models()
@@ -423,7 +419,13 @@ class LTX2StudioEngine:
             with torch.inference_mode():
                 video_images = video_vae.decode(sampled_video["samples"])
             video_path = self._output_dir / f"{output_id}.mp4"
-            self._save_video(video_images, frame_rate, video_path)
+            self._save_video(
+                video_images,
+                audio_waveform,
+                audio_sample_rate,
+                frame_rate,
+                video_path,
+            )
             del video_images, video_vae
             video_vae = None
             gc.collect()
@@ -436,7 +438,7 @@ class LTX2StudioEngine:
             self._report(progress, started, 100, f"Completed in {elapsed:.1f}s", step=f"{steps}/{steps}", block="48/48")
             return {
                 "video_url": f"/outputs/{video_path.name}",
-                "audio_url": f"/outputs/{audio_path.name}",
+                "audio_url": None,
                 "elapsed": elapsed,
                 "width": width,
                 "height": height,
