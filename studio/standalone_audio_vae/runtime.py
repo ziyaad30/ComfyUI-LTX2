@@ -66,6 +66,26 @@ class StandaloneAudioVAE:
     def output_sample_rate(self):
         return int(self.model.output_sample_rate)
 
+    @property
+    def first_stage_model(self):
+        # Compatibility facade for the Studio engine's latent-shape contract.
+        return self
+
+    @property
+    def latent_channels(self):
+        return int(self.model.latent_channels)
+
+    @property
+    def latent_dim(self):
+        return 2
+
+    @property
+    def latent_frequency_bins(self):
+        return int(self.model.latent_frequency_bins)
+
+    def num_of_latents_from_frames(self, frames_number: int, frame_rate: float) -> int:
+        return int(self.model.num_of_latents_from_frames(frames_number, frame_rate))
+
     def close(self):
         if not self.closed:
             self.model.to("cpu")

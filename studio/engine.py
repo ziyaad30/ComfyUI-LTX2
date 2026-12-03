@@ -119,37 +119,23 @@ class LTX2StudioEngine:
             "elapsed": f"{time.perf_counter() - started:.1f}s",
         })
 
-    @staticmethod
-    def _load_vae(path: str, audio: bool):
+    def _load_vae(self, path: str, audio: bool):
         if not audio:
             raise RuntimeError("Video VAE must use the standalone Studio implementation.")
-        import comfy.sd
-        import comfy.utils
-
-        state_dict, metadata = comfy.utils.load_torch_file(
-            path,
-            return_metadata=True,
-        )
-        state_dict = comfy.utils.state_dict_prefix_replace(
-            state_dict,
-            {
-                "audio_vae.": "autoencoder.",
-                "vocoder.": "vocoder.",
-            },
-            filter_keys=True,
-        )
-        vae = comfy.sd.VAE(sd=state_dict, metadata=metadata)
-        vae.throw_exception_if_invalid()
-        del state_dict
+        runtime = self._core("studio.standalone_audio_vae.runtime")
+        vae = runtime.StandaloneAudioVAE(path, device="cuda")
         if vae.latent_channels != 8:
+            vae.close()
             raise RuntimeError(
                 f"Audio VAE latent channels {vae.latent_channels}; expected 8."
             )
         if vae.latent_dim != 2:
+            vae.close()
             raise RuntimeError(
                 f"Audio VAE latent rank {vae.latent_dim}; expected 2."
             )
         if not hasattr(vae.first_stage_model, "num_of_latents_from_frames"):
+            vae.close()
             raise RuntimeError(
                 "Audio VAE does not expose num_of_latents_from_frames()."
             )
@@ -401,7 +387,9 @@ class LTX2StudioEngine:
             audio_waveform = audio_decoded.movedim(-1, 1).to(device="cpu")
             audio_sample_rate = int(audio_vae.first_stage_model.output_sample_rate)
             self._output_dir.mkdir(parents=True, exist_ok=True)
-            del audio_decoded, audio_vae
+            del audio_decoded
+            audio_vae.close()
+            del audio_vae
             audio_vae = None
             gc.collect()
             comfy.model_management.unload_all_models()
@@ -460,6 +448,11 @@ class LTX2StudioEngine:
             if callable(close_llm):
                 try:
                     close_llm()
+                except Exception:
+                    pass
+            if audio_vae is not None:
+                try:
+                    audio_vae.close()
                 except Exception:
                     pass
             if video_vae is not None:
