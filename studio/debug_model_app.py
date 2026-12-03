@@ -86,13 +86,16 @@ def test_001():
         if str(comfy_root) not in sys.path:
             sys.path.insert(0, str(comfy_root))
 
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+
         import comfy.utils
         from comfy.ldm.lightricks.model import get_timestep_embedding
         from comfy.ldm.lightricks.symmetric_patchifier import (
             AudioPatchifier as ComfyAudioPatchifier,
             SymmetricPatchifier as ComfySymmetricPatchifier,
         )
-        from ..standalone_runtime.primitives import (
+        from studio.standalone_runtime.primitives import (
             AudioPatchifier,
             SymmetricPatchifier,
             common_upscale,
