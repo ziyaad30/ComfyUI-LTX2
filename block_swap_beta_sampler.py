@@ -576,10 +576,23 @@ class ReusableBlockStagingPool:
             self.reserved_bytes += tensor.numel() * tensor.element_size()
             return tensor
         tensor, old_shape, old_dtype = slot
-        if old_shape != shape or old_dtype != dtype:
+        if old_dtype != dtype:
+            raise RuntimeError(
+                f"Reusable staging slot {key}: dtype changed from {old_dtype} to {dtype}"
+            )
+        if dtype == torch.uint8 and len(shape) == 1 and len(old_shape) == 1:
+            if shape[0] > tensor.numel():
+                grown = torch.empty(shape, device="cuda", dtype=dtype)
+                self._slots[key] = (grown, shape, dtype)
+                self.allocations += 1
+                self.reserved_bytes += grown.numel() * grown.element_size()
+                return grown
+            self.reuses += 1
+            return tensor[:shape[0]]
+        if old_shape != shape:
             raise RuntimeError(
                 f"Reusable staging slot {key}: layout changed from "
-                f"{old_shape}/{old_dtype} to {shape}/{dtype}"
+                f"{old_shape} to {shape}"
             )
         self.reuses += 1
         return tensor
@@ -624,14 +637,13 @@ class ReusableBlockStagingPool:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
             host = torch.from_numpy(raw)
-        key = name.split(".", 1)[-1]
+        key = ".".join(name.split(".")[2:])
         target = self._slot(key, (info.nbytes,), torch.uint8)
         target.copy_(host)
         return target, info.nbytes
 
     def release(self):
         self._slots.clear()
-        self.reserved_bytes = 0
 
 
 class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
