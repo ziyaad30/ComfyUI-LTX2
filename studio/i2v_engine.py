@@ -322,6 +322,11 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                     close_llm()
                 except Exception:
                     pass
+            if video_vae is not None:
+                try:
+                    video_vae.close()
+                except Exception:
+                    pass
             del gemma_handle, audio_vae, video_vae
             del video_latent, audio_latent, sampled_video, sampled_audio, gguf_handle
             gc.collect()
