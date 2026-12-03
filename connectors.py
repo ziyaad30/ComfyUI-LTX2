@@ -12,7 +12,7 @@ CONNECTOR_REGISTERS=128
 
 
 def _new_connector():
-    from .standalone_runtime.embeddings_connector import StandaloneEmbeddings1DConnector
+    from .studio.standalone_runtime.embeddings_connector import StandaloneEmbeddings1DConnector
     return StandaloneEmbeddings1DConnector(
         attention_head_dim=CONNECTOR_HEAD_DIM,
         num_attention_heads=CONNECTOR_HEADS,
