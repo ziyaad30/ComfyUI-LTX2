@@ -29,7 +29,7 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
 </style></head><body><main class="wrap"><h1>LTX-2 Studio · Standalone AV Connector</h1>
 <p>Port 5555. Loads both real AV connector weight sets, executes the standalone connector on CUDA, and verifies clean imports without ComfyUI. Also retains sampler parity checks. No output files are written.</p>
-<section class="panel"><button id="run" onclick="runTest()">Test 009 · Standalone AV text connector</button>
+<section class="panel"><button id="run" onclick="runTest()">Test 010 · Standalone AV text connector</button>
 <p class="note">CUDA required. Uses deterministic tensors and validates production sampler source imports.</p></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -78,7 +78,7 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-009"
+    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-010"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -177,6 +177,7 @@ if loaded_comfy:
             "production_sampler_and_runtime_import_without_comfyui": bool(import_report["sampler_imported"] and import_report["runtime_imported"]),
             "standalone_connector_imports_without_comfyui": bool(import_report.get("connectors_imported")),
             "connectors_source_has_no_comfy_dependencies": "comfy." not in (REPO_ROOT / "connectors.py").read_text(encoding="utf-8"),
+            "connector_test_does_not_import_ambiguous_app_package": "from app import load_settings" not in source_text,
             "connector_implementation_has_no_comfy_dependencies": "comfy." not in (ROOT / "standalone_runtime" / "embeddings_connector.py").read_text(encoding="utf-8"),
             "no_comfy_modules_loaded_in_clean_process": not import_report["comfy_modules_loaded"],
             "comfy_root_not_added_to_production_sys_path": not import_report["comfy_root_on_sys_path"],
@@ -218,10 +219,20 @@ if loaded_comfy:
         }
         # Exercise both production AV connectors with the real checkpoint, not random weights.
         import importlib
-        from app import load_settings
+        # Read Studio settings directly. Never import "app": the host environment
+        # may already contain an unrelated top-level package named app.
+        settings_path = ROOT / "settings.json"
+        connector_path = r"C:\Users\User\PycharmProjects\pythonProject\models\clip\ltx-2-19b-embeddings_connector_distill_bf16.safetensors"
+        if settings_path.is_file():
+            try:
+                saved_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+                configured_path = saved_settings.get("connector_path") if isinstance(saved_settings, dict) else None
+                if configured_path and str(configured_path).strip():
+                    connector_path = str(configured_path).strip()
+            except (OSError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"Could not read Studio settings at {settings_path}: {exc}") from exc
+        connector_path = str(Path(connector_path).expanduser())
         connector_module = importlib.import_module("_ltx2_studio_core.connectors")
-        connector_settings = load_settings()
-        connector_path = str(Path(connector_settings["connector_path"]).expanduser())
         if not Path(connector_path).is_file():
             raise FileNotFoundError(f"Configured connector checkpoint not found: {connector_path}")
         test_features = torch.randn((1, 3, 3840), dtype=torch.bfloat16, device="cpu")
