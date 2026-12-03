@@ -187,14 +187,26 @@ def encode_reference_image(
                 )
             probed_video_codec = video_streams[0].codec_context.name
             probed_audio_codec = audio_streams[0].codec_context.name
-            decoded_video_frames = 0
-            decoded_audio_samples = 0
-            for decoded_frame in probe.decode(video=video_streams[0].index):
-                decoded_video_frames += 1
-            for decoded_frame in probe.decode(audio=audio_streams[0].index):
-                decoded_audio_samples += int(decoded_frame.samples)
+            video_stream_index = video_streams[0].index
         finally:
             probe.close()
+
+        decoded_video_frames = 0
+        video_probe = av.open(io.BytesIO(mp4_bytes), mode="r", format="mp4")
+        try:
+            for decoded_frame in video_probe.decode(video=video_stream_index):
+                decoded_video_frames += 1
+        finally:
+            video_probe.close()
+
+        decoded_audio_samples = 0
+        audio_probe = av.open(io.BytesIO(mp4_bytes), mode="r", format="mp4")
+        try:
+            audio_streams = [stream for stream in audio_probe.streams if stream.type == "audio"]
+            for decoded_frame in audio_probe.decode(audio=audio_streams[0].index):
+                decoded_audio_samples += int(decoded_frame.samples)
+        finally:
+            audio_probe.close()
         probe_elapsed = time.perf_counter() - probe_started
         if probed_video_codec != "h264" or probed_audio_codec != "aac":
             raise RuntimeError(
