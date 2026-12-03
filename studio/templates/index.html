@@ -15,6 +15,11 @@
         <div class="brand-subtitle">LOCAL VIDEO GENERATION</div>
       </div>
       <div class="topbar-spacer"></div>
+      <div id="system-monitor" class="system-monitor" aria-label="Live hardware usage">
+        <div class="system-metric"><span>GPU VRAM</span><strong id="gpu-usage">—</strong></div>
+        <div class="system-metric"><span>RAM</span><strong id="ram-usage">—</strong></div>
+        <div class="system-metric"><span>CPU</span><strong id="cpu-usage">—</strong></div>
+      </div>
       <div id="engine-status" class="status-pill status-idle">Checking engine</div>
     </header>
 
@@ -37,7 +42,12 @@
             <input id="steps" type="number" min="1" max="50" value="4">
           </div>
           <div class="field">
-            <label for="fps">Frame rate</label>
+            <label for="duration">Duration (seconds)</label>
+            <input id="duration" type="number" min="0.1" max="120" step="0.1" value="2">
+            <span id="duration-estimate" class="field-hint">Actual duration: 2.00 s · 49 frames</span>
+          </div>
+          <div class="field">
+            <label for="fps">Frame rate (FPS)</label>
             <input id="fps" type="number" min="1" max="120" step="0.1" value="24">
           </div>
           <div class="field">
@@ -50,7 +60,7 @@
           </div>
           <div class="field">
             <label for="frames">Frames</label>
-            <input id="frames" type="number" min="1" step="8" value="49">
+            <input id="frames" type="number" min="1" step="8" value="49" readonly aria-readonly="true">
           </div>
           <div class="field">
             <label for="seed">Seed</label>
