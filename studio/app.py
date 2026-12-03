@@ -86,10 +86,15 @@ def run_job(job_id: str, payload: dict[str, Any]) -> None:
         with jobs_lock:
             jobs[job_id]["status"] = "running"
         publish(job_id, {"type": "status", "status": "running"})
+        def report_progress(data):
+            with jobs_lock:
+                jobs[job_id]["progress"] = data
+            publish(job_id, {"type": "progress", **data})
+
         result = engine.generate(
             payload,
             load_settings(),
-            lambda data: publish(job_id, {"type": "progress", **data}),
+            report_progress,
             job_cancel[job_id],
         )
         with jobs_lock:
@@ -180,11 +185,25 @@ def api_system():
 
 @app.get("/api/status")
 def api_status():
+    with jobs_lock:
+        active_job = next(
+            (
+                {
+                    "id": job["id"],
+                    "status": job["status"],
+                    "progress": job.get("progress"),
+                }
+                for job in reversed(list(jobs.values()))
+                if job["status"] in {"queued", "running", "cancelling"}
+            ),
+            None,
+        )
     return jsonify({
         "application": "LTX-2 Studio",
         "engine_ready": engine.is_ready(load_settings()),
         "engine_message": engine.status_message(),
         "settings": load_settings(),
+        "active_job": active_job,
     })
 
 
@@ -224,7 +243,22 @@ def api_generate():
 
     job_id = uuid.uuid4().hex
     with jobs_lock:
-        jobs[job_id] = {"id": job_id, "status": "queued"}
+        active_job = next(
+            (
+                job for job in jobs.values()
+                if job["status"] in {"queued", "running", "cancelling"}
+            ),
+            None,
+        )
+        if active_job is not None:
+            return jsonify({
+                "error": "A generation is already in progress. Wait for it to finish or stop it before starting another.",
+                "code": "generation_busy",
+                "active_job_id": active_job["id"],
+                "status": active_job["status"],
+            }), 409
+
+        jobs[job_id] = {"id": job_id, "status": "queued", "progress": None}
         job_events[job_id] = Queue()
         job_cancel[job_id] = threading.Event()
 
