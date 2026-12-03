@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import sys
+import traceback
 import uuid
 from pathlib import Path
 
@@ -171,7 +172,11 @@ def encode():
         return jsonify(report)
     except Exception as exc:
         log.exception("Reference VAE encode failed")
-        return jsonify({"error": f"{type(exc).__name__}: {exc}"}), 500
+        trace_lines = traceback.format_exc().strip().splitlines()
+        return jsonify({
+            "error": f"{type(exc).__name__}: {exc}",
+            "traceback": trace_lines[-8:],
+        }), 500
 
 
 
