@@ -190,6 +190,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             video_vae = StandaloneVideoVAE(
                 str(Path(settings["video_vae_path"]).expanduser()),
                 allow_tiled_fallback=False,
+                cpu_storage_dtype=torch.bfloat16,
             )
             _, height_scale_factor, width_scale_factor = video_vae.downscale_index_formula
             latent_samples = video_latent["samples"].clone()
@@ -283,6 +284,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
             video_vae = StandaloneVideoVAE(
                 str(Path(settings["video_vae_path"]).expanduser()),
                 allow_tiled_fallback=False,
+                cpu_storage_dtype=torch.bfloat16,
             )
             with torch.inference_mode():
                 video_images = video_vae.decode(sampled_video["samples"])
