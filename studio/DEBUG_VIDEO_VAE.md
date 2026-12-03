@@ -8,7 +8,7 @@ Runs the original ComfyUI VAE wrapper for image preprocessing, encode and decode
 
 ## Test 002 — Standalone VAE
 
-Uses the same uploaded image and the same ComfyUI image-resize operation, but loads and runs Studio's `StandaloneVideoVAE` for both encode and decode. When the image and dimensions match Test 001, it calculates actual elementwise latent and decoded-output differences against the retained reference tensors.
+Uses the same uploaded image and the same ComfyUI image-resize operation, but loads and runs Studio's `StandaloneVideoVAE` for both encode and decode. VAE weights stay in system RAM; only the active encoder or decoder is staged on CUDA. This avoids requiring the full VAE checkpoint to fit in the 4 GB GPU at once. When the image and dimensions match Test 001, it calculates actual elementwise latent and decoded-output differences against the retained reference tensors. Tiled fallback is disabled for this test.
 
 Both tests report tensor shapes, dtypes, value ranges and timings, and show the decoded image. No image, latent, report or preview is written to disk. The preview and reference tensors exist only in process memory.
 
