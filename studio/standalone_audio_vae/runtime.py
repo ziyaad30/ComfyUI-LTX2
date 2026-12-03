@@ -49,7 +49,7 @@ class StandaloneAudioVAE:
 
     @property
     def output_sample_rate(self):
-        return int(self.model.autoencoder.sampling_rate)
+        return int(self.model.output_sample_rate)
 
     def close(self):
         if not self.closed:
