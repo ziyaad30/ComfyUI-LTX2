@@ -22,22 +22,30 @@ job_cancel: dict[str, threading.Event] = {}
 jobs_lock = threading.Lock()
 
 
+DEFAULT_SETTINGS = {
+    "comfyui_root": r"C:\Users\User\PycharmProjects\pythonProject",
+    "gguf_path": "",
+    "gemma_model_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\gemma-3-12b-it-Q3_K_S.gguf",
+    "connector_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\ltx-2-19b-embeddings_connector_distill_bf16.safetensors",
+    "vae_path": "",
+    "llama_cpp_path": "",
+}
+
+
 def load_settings() -> dict[str, Any]:
+    settings = DEFAULT_SETTINGS.copy()
     if SETTINGS_PATH.is_file():
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                return data
+                settings.update({
+                    key: str(value).strip()
+                    for key, value in data.items()
+                    if key in DEFAULT_SETTINGS and value is not None
+                })
         except (OSError, json.JSONDecodeError):
             pass
-    return {
-        "comfyui_root": "",
-        "gguf_path": "",
-        "gemma_model_path": "",
-        "connector_path": "",
-        "vae_path": "",
-        "llama_cpp_path": "",
-    }
+    return settings
 
 
 def save_settings(data: dict[str, Any]) -> None:
