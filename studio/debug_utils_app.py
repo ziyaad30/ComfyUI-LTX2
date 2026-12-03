@@ -26,13 +26,13 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
 </style></head><body><main class="wrap"><h1>LTX-2 Standalone Runtime · Utility GPU Tests</h1>
 <p>Port 5557. Compares the standalone utility primitives against installed ComfyUI on deterministic CUDA tensors, then benchmarks warmed repeated execution. No model checkpoints or test artifacts are written.</p>
-<section class="panel"><button id="run" onclick="runTest()">Test 002 · CUDA parity + performance</button>
+<section class="panel"><button id="run" onclick="runTest()">Test 003 · CUDA parity + performance</button>
 <p class="note">Tests I2V resize, video/audio patchification, mask resizing and timestep embeddings. Uses CUDA only; no CPU inference fallback.</p></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running CUDA tests…";r.textContent="Warming up CUDA kernels and comparing reference outputs…";
 try{const x=await fetch("/api/utility-gpu-test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
-catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 002 · CUDA parity + performance";}}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 003 · CUDA parity + performance";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -63,7 +63,7 @@ def utility_gpu_test():
     import torch
     from standalone_runtime import primitives as standalone
 
-    test_id = "LTX2-STANDALONE-UTILITY-CUDA-002"
+    test_id = "LTX2-STANDALONE-UTILITY-CUDA-003"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -152,7 +152,7 @@ def utility_gpu_test():
         results["timestep_embedding"] = compare(
             "timestep",
             lambda: comfy_timestep_embedding(steps, 256),
-            lambda: standalone.get_timestep_embedding(steps, 256),
+            lambda: standalone.timestep_embedding(steps, 256),
         )
 
         # Video unpatchify round-trip, keeping exact output layout.
