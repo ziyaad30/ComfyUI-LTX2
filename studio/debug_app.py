@@ -3,17 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import sys
-import uuid
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template_string, request, send_file
-from werkzeug.utils import secure_filename
+from flask import Flask, jsonify, render_template_string, request
 
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
 SETTINGS_PATH = ROOT / "settings.json"
-UPLOAD_DIR = ROOT / "debug_uploads"
-OUTPUT_DIR = ROOT / "debug_outputs"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 DEFAULT_SETTINGS = {
@@ -87,7 +83,7 @@ a{color:#9fc5ff}
 <button id="run" onclick="runEncode()">Run reference encode</button>
 <p class="note">First milestone: capture the exact ComfyUI reference latent shape, dtype, scaling metadata and timing. The independent encoder comes after this baseline is verified.</p>
 </div>
-<div class="panel"><label>Encoding report</label><pre id="result">Waiting for an image.</pre><div id="download"></div></div>
+<div class="panel"><label>Encoding report</label><pre id="result">Waiting for an image.</pre></div>
 </div>
 <script>
 async function runEncode(){
@@ -95,8 +91,7 @@ async function runEncode(){
  if(!file){document.getElementById("result").textContent="Choose an image first.";return;}
  const button=document.getElementById("run");
  const result=document.getElementById("result");
- const download=document.getElementById("download");
- button.disabled=true;button.textContent="Encoding…";download.textContent="";
+ button.disabled=true;button.textContent="Encoding…";
  result.textContent="Loading the reference VAE and encoding image. Please wait…";
  const data=new FormData();data.append("image",file);
  data.append("width",document.getElementById("width").value);
@@ -105,10 +100,6 @@ async function runEncode(){
   const response=await fetch("/api/encode",{method:"POST",body:data});
   const payload=await response.json();
   result.textContent=JSON.stringify(payload,null,2);
-  if(payload.latent_file){
-   const link=document.createElement("a");link.href=payload.latent_file;link.textContent="Download reference latent (.pt)";
-   download.appendChild(link);
-  }
  }catch(error){result.textContent=String(error);}
  finally{button.disabled=false;button.textContent="Run reference encode";}
 }
@@ -147,39 +138,21 @@ def encode():
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
         return jsonify({"error": "Supported formats: PNG, JPG and WebP."}), 400
 
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    image_path = UPLOAD_DIR / f"{uuid.uuid4().hex}{suffix}"
-    image.save(image_path)
-
     try:
         configure_comfy_imports()
         from debug_video_vae import encode_reference_image
         report = encode_reference_image(
-            image_path=image_path,
+            image_bytes=image.read(),
             width=width,
             height=height,
             settings=load_settings(),
-            output_dir=OUTPUT_DIR,
         )
-        report["latent_file"] = f"/api/latent/{report.pop('latent_filename')}"
         return jsonify(report)
     except Exception as exc:
         log.exception("Reference VAE encode failed")
         return jsonify({"error": f"{type(exc).__name__}: {exc}"}), 500
-    finally:
-        try:
-            image_path.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
-@app.get("/api/latent/<filename>")
-def download_latent(filename: str):
-    safe_name = Path(filename).name
-    if safe_name != filename or not safe_name.endswith(".pt"):
-        return jsonify({"error": "Invalid latent filename."}), 400
-    return send_file(OUTPUT_DIR / safe_name, as_attachment=True)
 
 
 @app.errorhandler(413)
