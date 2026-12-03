@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
 import logging
 import sys
+import uuid
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template_string, request
+from flask import Flask, jsonify, render_template_string, request, send_file
 
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
@@ -21,6 +23,7 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 logging.basicConfig(level=logging.INFO, format="[LTX2-VAE-DEBUG] %(levelname)s: %(message)s")
 log = logging.getLogger("LTX2VaeDebug")
+_VIDEO_PREVIEWS: dict[str, bytes] = {}
 
 
 def load_settings() -> dict:
@@ -62,7 +65,7 @@ h1{font-size:25px;margin:0 0 8px}.sub{color:#9ba8b8;margin:0 0 24px;line-height:
 label{display:block;color:#bdc8d7;font-size:13px;margin:0 0 8px}
 input{width:100%;box-sizing:border-box;background:#10151d;color:#e8edf5;border:1px solid #394657;border-radius:8px;padding:11px;margin-bottom:16px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-button{background:#d8e5f6;color:#17202c;border:0;border-radius:8px;padding:12px 18px;font-weight:700;cursor:pointer}
+button{background:#d8e5f6;color:#17202c;border:0;border-radius:8px;padding:12px 18px;font-weight:700;cursor:pointer}.secondary{background:#303b4b;color:#e8edf5}.report-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.report-head label{margin:0}video{display:none;width:100%;margin-top:14px;border-radius:8px;background:#080a0e}
 button:disabled{opacity:.55;cursor:wait}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;border-radius:8px;color:#cbd8e8;min-height:70px}
 .note{font-size:12px;color:#98a6b8;line-height:1.5}
@@ -83,7 +86,7 @@ a{color:#9fc5ff}
 <button id="run" onclick="runEncode()">Run encode + decode test</button>
 <p class="note">Test 002: encode the image, then decode that latent back to video frames. Everything stays in memory; nothing is saved.</p>
 </div>
-<div class="panel"><label>Encoding report</label><pre id="result">Waiting for an image.</pre></div>
+<div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
 <script>
 async function runEncode(){
@@ -100,8 +103,21 @@ async function runEncode(){
   const response=await fetch("/api/encode",{method:"POST",body:data});
   const payload=await response.json();
   result.textContent=JSON.stringify(payload,null,2);
+  const preview=document.getElementById("preview");
+  if(payload.preview_url){preview.src=payload.preview_url;preview.style.display="block";}
+  else{preview.removeAttribute("src");preview.style.display="none";}
  }catch(error){result.textContent=String(error);}
- finally{button.disabled=false;button.textContent="Run reference encode";}
+ finally{button.disabled=false;button.textContent="Run video writer test";}
+}
+async function copyReport(){
+ const reportText=document.getElementById("result").textContent;
+ const status=document.getElementById("copyStatus");
+ try{await navigator.clipboard.writeText(reportText);status.textContent="Report copied.";}
+ catch(error){
+  const area=document.createElement("textarea");area.value=reportText;document.body.appendChild(area);area.select();
+  const copied=document.execCommand("copy");area.remove();
+  status.textContent=copied?"Report copied.":"Clipboard access was blocked by the browser.";
+ }
 }
 </script></body></html>"""
 
@@ -147,6 +163,11 @@ def encode():
             height=height,
             settings=load_settings(),
         )
+        mp4_bytes = report.pop("_preview_mp4_bytes")
+        _VIDEO_PREVIEWS.clear()
+        preview_id = uuid.uuid4().hex
+        _VIDEO_PREVIEWS[preview_id] = mp4_bytes
+        report["preview_url"] = "/api/video-preview/" + preview_id
         return jsonify(report)
     except Exception as exc:
         log.exception("Reference VAE encode failed")
@@ -154,6 +175,13 @@ def encode():
 
 
 
+
+@app.get("/api/video-preview/<preview_id>")
+def video_preview(preview_id: str):
+    mp4_bytes = _VIDEO_PREVIEWS.get(preview_id)
+    if mp4_bytes is None:
+        return jsonify({"error": "Video preview has expired. Run the test again."}), 404
+    return send_file(io.BytesIO(mp4_bytes), mimetype="video/mp4", as_attachment=False)
 
 @app.errorhandler(413)
 def too_large(_error):
