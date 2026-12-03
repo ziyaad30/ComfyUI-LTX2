@@ -623,7 +623,7 @@ class ReusableBlockStagingPool:
         target = self._slot(".".join(name.split(".")[2:]), shape, dtype)
         source = host.reshape(tuple(shape))
         target.copy_(source)
-        return target, info.nbytes
+        return target, target.numel() * target.element_size()
 
     def quantized(self, reader, name):
         import warnings
