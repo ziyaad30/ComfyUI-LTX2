@@ -152,10 +152,10 @@ def encode_reference_image(
                     sample_start + audio_chunk_samples,
                     dtype=np.float32,
                 )
-                tone = (np.sin(2.0 * np.pi * audio_frequency_hz * sample_positions / sample_rate) * 5000.0)
-                mono = tone.astype(np.int16)
+                tone = np.sin(2.0 * np.pi * audio_frequency_hz * sample_positions / sample_rate) * 0.15
+                mono = tone.astype(np.float32)
                 stereo = np.stack((mono, mono), axis=0)
-                audio_frame = av.AudioFrame.from_ndarray(stereo, format="s16", layout="stereo")
+                audio_frame = av.AudioFrame.from_ndarray(stereo, format="fltp", layout="stereo")
                 audio_frame.sample_rate = sample_rate
                 audio_frame.pts = sample_start
                 audio_frame.time_base = Fraction(1, sample_rate)
