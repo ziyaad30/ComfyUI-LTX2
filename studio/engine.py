@@ -121,6 +121,8 @@ class LTX2StudioEngine:
 
     @staticmethod
     def _load_vae(path: str, audio: bool):
+        if not audio:
+            raise RuntimeError("Video VAE must use the standalone Studio implementation.")
         import comfy.sd
         import comfy.utils
 
@@ -128,37 +130,35 @@ class LTX2StudioEngine:
             path,
             return_metadata=True,
         )
-        if audio:
-            state_dict = comfy.utils.state_dict_prefix_replace(
-                state_dict,
-                {
-                    "audio_vae.": "autoencoder.",
-                    "vocoder.": "vocoder.",
-                },
-                filter_keys=True,
-            )
+        state_dict = comfy.utils.state_dict_prefix_replace(
+            state_dict,
+            {
+                "audio_vae.": "autoencoder.",
+                "vocoder.": "vocoder.",
+            },
+            filter_keys=True,
+        )
         vae = comfy.sd.VAE(sd=state_dict, metadata=metadata)
         vae.throw_exception_if_invalid()
         del state_dict
-        if audio:
-            if vae.latent_channels != 8:
-                raise RuntimeError(
-                    f"Audio VAE latent channels {vae.latent_channels}; expected 8."
-                )
-            if vae.latent_dim != 2:
-                raise RuntimeError(
-                    f"Audio VAE latent rank {vae.latent_dim}; expected 2."
-                )
-            if not hasattr(vae.first_stage_model, "num_of_latents_from_frames"):
-                raise RuntimeError(
-                    "Audio VAE does not expose num_of_latents_from_frames()."
-                )
-        else:
-            if vae.latent_channels != 128 or vae.latent_dim != 3:
-                raise RuntimeError(
-                    "Video VAE is not the expected LTX-2 video VAE "
-                    f"(channels={vae.latent_channels}, rank={vae.latent_dim})."
-                )
+        if vae.latent_channels != 8:
+            raise RuntimeError(
+                f"Audio VAE latent channels {vae.latent_channels}; expected 8."
+            )
+        if vae.latent_dim != 2:
+            raise RuntimeError(
+                f"Audio VAE latent rank {vae.latent_dim}; expected 2."
+            )
+        if not hasattr(vae.first_stage_model, "num_of_latents_from_frames"):
+            raise RuntimeError(
+                "Audio VAE does not expose num_of_latents_from_frames()."
+            )
+        return vae
+
+    def _load_video_vae(self, path: str):
+        runtime = self._core("studio.standalone_video_vae.runtime")
+        vae = runtime.StandaloneVideoVAE(path)
+        vae.downscale_index_formula = (8, 32, 32)
         return vae
 
     @staticmethod
@@ -410,9 +410,8 @@ class LTX2StudioEngine:
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 91, "Loading and decoding video VAE")
-            video_vae = self._load_vae(
-                str(Path(settings["video_vae_path"]).expanduser()),
-                audio=False,
+            video_vae = self._load_video_vae(
+                str(Path(settings["video_vae_path"]).expanduser())
             )
             with torch.inference_mode():
                 video_images = video_vae.decode(sampled_video["samples"])
@@ -424,7 +423,9 @@ class LTX2StudioEngine:
                 frame_rate,
                 video_path,
             )
-            del video_images, video_vae
+            del video_images
+            video_vae.close()
+            del video_vae
             video_vae = None
             gc.collect()
             comfy.model_management.unload_all_models()
