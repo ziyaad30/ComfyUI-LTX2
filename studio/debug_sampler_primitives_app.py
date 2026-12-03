@@ -75,13 +75,6 @@ def health():
 @app.post("/api/test")
 def run_test():
     import torch
-    from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier as ComfyAudioPatchifier
-    from comfy.ldm.lightricks.symmetric_patchifier import SymmetricPatchifier as ComfyVideoPatchifier
-    from comfy.ldm.lightricks.symmetric_patchifier import latent_to_pixel_coords as comfy_pixel_coords
-    from comfy.ldm.lightricks.model import get_timestep_embedding as comfy_timestep_embedding
-    from comfy.utils import reshape_mask as comfy_reshape_mask
-    from standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
-
     test_id = "LTX2-SAMPLER-STANDALONE-PRIMITIVES-001"
     started = time.perf_counter()
     if not torch.cuda.is_available():
@@ -89,6 +82,12 @@ def run_test():
                         "error": "CUDA is unavailable; CPU fallback is disabled."}), 500
     try:
         comfy_root = _configure_comfy()
+        from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier as ComfyAudioPatchifier
+        from comfy.ldm.lightricks.symmetric_patchifier import SymmetricPatchifier as ComfyVideoPatchifier
+        from comfy.ldm.lightricks.symmetric_patchifier import latent_to_pixel_coords as comfy_pixel_coords
+        from comfy.ldm.lightricks.model import get_timestep_embedding as comfy_timestep_embedding
+        from comfy.utils import reshape_mask as comfy_reshape_mask
+        from standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
         sampler = _load_sampler()
         source = (REPO_ROOT / "block_swap_beta_sampler.py").read_text(encoding="utf-8")
         checks = {
