@@ -38,7 +38,7 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running standalone connector and parity tests…";r.textContent="Loading AV connector checkpoint and CUDA test tensors…";
 try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
-catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 013 · Standalone AV text connector";}}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Run Test 015 · Runtime lifecycle parity";}}
 async function runGeneration(mode,b){const r=document.getElementById("report");const buttons=[...document.querySelectorAll("button[onclick^='runGeneration']")];buttons.forEach(x=>x.disabled=true);b.textContent="Running full "+mode.toUpperCase()+" generation…";r.textContent="Loading configured models and executing the production Studio pipeline. This may take several minutes.";
 try{const x=await fetch("/api/test/generation/"+mode,{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}catch(e){fullReport=String(e);r.textContent=fullReport;}finally{buttons.forEach(x=>x.disabled=false);b.textContent=mode==="t2v"?"Test 016 · Full T2V":"Test 017 · Full I2V";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
@@ -415,23 +415,28 @@ def _run_full_generation_test(mode: str):
                         "error": "CUDA is unavailable; CPU fallback is disabled.",
                         "disk_writes": False}), 500
 
-    defaults = {
-        "gguf_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\diffusion_models\\ltx-2-19b-distilled-Q3_K_S.gguf",
-        "gemma_model_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\clip\\gemma-3-12b-it-Q3_K_S.gguf",
-        "connector_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\clip\\ltx-2-19b-embeddings_connector_distill_bf16.safetensors",
-        "video_vae_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\vae\\LTX2_video_vae_bf16.safetensors",
-        "audio_vae_path": r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\vae\\LTX2_audio_vae_bf16.safetensors",
-    }
+    import ast
+    app_tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
+    defaults_node = next(
+        node.value for node in app_tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "DEFAULT_SETTINGS" for target in node.targets)
+    )
+    defaults = ast.literal_eval(defaults_node)
     settings_path = ROOT / "settings.json"
     if settings_path.is_file():
         saved = json.loads(settings_path.read_text(encoding="utf-8"))
         if isinstance(saved, dict):
-            for key in defaults:
-                value = saved.get(key)
-                if value is not None and str(value).strip():
-                    defaults[key] = str(value).strip()
+            defaults.update({
+                key: str(value).strip()
+                for key, value in saved.items()
+                if key in defaults and value is not None and str(value).strip()
+            })
 
-    required_missing = [key for key, value in defaults.items() if not Path(value).expanduser().is_file()]
+    required_missing = [
+        key for key in ("gguf_path", "gemma_model_path", "connector_path", "video_vae_path", "audio_vae_path")
+        if not Path(str(defaults[key])).expanduser().is_file()
+    ]
     if required_missing:
         return jsonify({
             "test_id": test_id, "result": "FAIL",
@@ -543,6 +548,10 @@ def _run_full_generation_test(mode: str):
             "t2v_vae_tiled_fallback_disabled": (
                 "allow_tiled_fallback=False" in
                 (ROOT / "engine.py").read_text(encoding="utf-8")
+            ),
+            "i2v_vae_tiled_fallback_disabled": (
+                mode != "i2v" or "allow_tiled_fallback=False" in
+                (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
             ),
             "no_output_video_written": captured.get("destination_not_written") is True,
             "no_new_output_files": before_files == after_files,
