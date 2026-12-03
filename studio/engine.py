@@ -9,7 +9,6 @@ import sys
 import time
 import uuid
 import wave
-from fractions import Fraction
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, Callable
@@ -169,43 +168,16 @@ class LTX2StudioEngine:
 
     @staticmethod
     def _save_video(images, audio_waveform, audio_sample_rate: int, frame_rate: float, path: Path) -> None:
-        import torch
-        from comfy_api.latest import InputImpl, Types
-
-        frames = images.detach().to(device="cpu", dtype=torch.float32)
-        if frames.ndim == 5:
-            frames = frames[0]
-        if frames.ndim != 4 or frames.shape[-1] not in (3, 4):
-            raise RuntimeError(
-                "Video VAE returned an unsupported image tensor shape: "
-                f"{tuple(frames.shape)}"
-            )
-
-        waveform = audio_waveform.detach().to(device="cpu", dtype=torch.float32)
-        if waveform.ndim != 3:
-            raise RuntimeError(
-                f"Audio VAE returned an unsupported waveform shape: {tuple(waveform.shape)}"
-            )
-
-        audio = {
-            "waveform": waveform,
-            "sample_rate": int(audio_sample_rate),
-        }
-        video = InputImpl.VideoFromComponents(
-            Types.VideoComponents(
-                images=frames,
-                audio=audio,
-                frame_rate=Fraction(str(float(frame_rate))).limit_denominator(1001),
-            )
+        saver = importlib.import_module(
+            "_ltx2_studio_core.studio.standalone_video_saver"
         )
-        video.save_to(
-            str(path),
-            format=Types.VideoContainer("mp4"),
-            codec=Types.VideoCodec("h264"),
-            crf=18,
-            preset="ultrafast",
+        saver.save_video(
+            images=images,
+            audio_waveform=audio_waveform,
+            audio_sample_rate=audio_sample_rate,
+            frame_rate=frame_rate,
+            destination=path,
         )
-        del frames, waveform, audio, video, torch
 
     def generate(
         self,
