@@ -5,10 +5,11 @@ import hashlib
 import io
 import sys
 import time
+from fractions import Fraction
 from pathlib import Path
 
 
-TEST_ID = "VIDEO-WRITER-003"
+TEST_ID = "VIDEO-AUDIO-MUX-004"
 
 
 def encode_reference_image(
@@ -111,20 +112,60 @@ def encode_reference_image(
         video_frames = decoded_float[0, ..., :3]
         frame_count, frame_height, frame_width, _ = video_frames.shape
         rgb_frames = video_frames.clamp(0.0, 1.0).mul(255.0).round().to(device="cpu", dtype=torch.uint8).numpy()
+
+        # The uploaded still image decodes to one frame. Repeat it to create a
+        # one-second 24 fps video stream while independently validating audio mux.
+        output_frame_count = 24
+        sample_rate = 48000
+        audio_channels = 2
+        audio_chunk_samples = 1024
+        audio_chunk_count = 48
+        audio_frequency_hz = 440
         mp4_buffer = io.BytesIO()
         mux_started = time.perf_counter()
         container = av.open(mp4_buffer, mode="w", format="mp4")
+        packets = []
         try:
-            stream = container.add_stream("libx264", rate=24)
-            stream.width = int(frame_width)
-            stream.height = int(frame_height)
-            stream.pix_fmt = "yuv420p"
-            stream.options = {"crf": "18", "preset": "ultrafast"}
-            for rgb_frame in rgb_frames:
+            video_stream = container.add_stream("libx264", rate=24)
+            video_stream.width = int(frame_width)
+            video_stream.height = int(frame_height)
+            video_stream.pix_fmt = "yuv420p"
+            video_stream.options = {"crf": "18", "preset": "ultrafast"}
+
+            audio_stream = container.add_stream("aac", rate=sample_rate)
+            audio_stream.layout = "stereo"
+
+            for frame_index in range(output_frame_count):
+                rgb_frame = rgb_frames[frame_index % frame_count]
                 frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb_frame), format="rgb24")
-                for packet in stream.encode(frame):
-                    container.mux(packet)
-            for packet in stream.encode():
+                frame.pts = frame_index
+                frame.time_base = Fraction(1, 24)
+                for packet in video_stream.encode(frame):
+                    packets.append((packet.pts * packet.time_base, packet))
+            for packet in video_stream.encode():
+                packets.append((packet.pts * packet.time_base, packet))
+
+            for chunk_index in range(audio_chunk_count):
+                sample_start = chunk_index * audio_chunk_samples
+                sample_positions = np.arange(
+                    sample_start,
+                    sample_start + audio_chunk_samples,
+                    dtype=np.float32,
+                )
+                tone = (np.sin(2.0 * np.pi * audio_frequency_hz * sample_positions / sample_rate) * 5000.0)
+                mono = tone.astype(np.int16)
+                stereo = np.stack((mono, mono), axis=0)
+                audio_frame = av.AudioFrame.from_ndarray(stereo, format="s16", layout="stereo")
+                audio_frame.sample_rate = sample_rate
+                audio_frame.pts = sample_start
+                audio_frame.time_base = Fraction(1, sample_rate)
+                for packet in audio_stream.encode(audio_frame):
+                    packets.append((packet.pts * packet.time_base, packet))
+            for packet in audio_stream.encode():
+                packets.append((packet.pts * packet.time_base, packet))
+
+            packets.sort(key=lambda item: item[0] if item[0] is not None else 0)
+            for _, packet in packets:
                 container.mux(packet)
         finally:
             container.close()
@@ -136,12 +177,19 @@ def encode_reference_image(
         cuda_after = torch.cuda.memory_allocated(0)
         report = {
             "test_id": TEST_ID,
-            "result": "VIDEO_WRITER_IN_MEMORY_PASS",
-            "writer": "PyAV/libx264",
+            "result": "VIDEO_AUDIO_MUX_IN_MEMORY_PASS",
+            "writer": "PyAV/libx264 + AAC",
             "container": "MP4",
             "video_codec": "h264",
+            "audio_codec": "aac",
             "frame_rate": 24,
-            "frame_count": int(frame_count),
+            "decoded_frame_count": int(frame_count),
+            "output_video_frame_count": output_frame_count,
+            "audio_sample_rate": sample_rate,
+            "audio_channels": audio_channels,
+            "audio_samples": audio_chunk_count * audio_chunk_samples,
+            "audio_duration_seconds": round((audio_chunk_count * audio_chunk_samples) / sample_rate, 3),
+            "audio_test_tone_hz": audio_frequency_hz,
             "video_size": [int(frame_width), int(frame_height)],
             "mp4_bytes": len(mp4_bytes),
             "mp4_sha256": hashlib.sha256(mp4_bytes).hexdigest(),
