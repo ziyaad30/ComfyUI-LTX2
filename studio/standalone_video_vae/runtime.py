@@ -168,8 +168,17 @@ class StandaloneVideoVAE:
                 raise ValueError("Checkpoint metadata does not contain a VAE config.")
             root = json.loads(raw_config)
             self.config = root.get("vae", root)
-            with torch.device("meta"):
-                model = VideoVAE(version=2, config=self.config)
+            # Build meta parameters directly in the selected host storage dtype.
+            # This avoids allocating a full FP32 CPU model and then making a
+            # second BF16 copy when the experimental storage mode is enabled.
+            previous_default_dtype = torch.get_default_dtype()
+            try:
+                if self.cpu_storage_dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+                    torch.set_default_dtype(self.cpu_storage_dtype)
+                with torch.device("meta"):
+                    model = VideoVAE(version=2, config=self.config)
+            finally:
+                torch.set_default_dtype(previous_default_dtype)
 
             model_keys = set(model.state_dict())
             checkpoint_keys_all = set(checkpoint.keys())
@@ -192,7 +201,7 @@ class StandaloneVideoVAE:
             if mismatches:
                 raise RuntimeError(f"VAE checkpoint shape mismatch: {mismatches[:8]}")
 
-            model = model.to_empty(device="cpu").to(dtype=self.cpu_storage_dtype).eval()
+            model = model.to_empty(device="cpu").eval()
             state = model.state_dict()
             with torch.no_grad():
                 for key, target in state.items():
