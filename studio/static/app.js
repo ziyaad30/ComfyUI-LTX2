@@ -63,7 +63,9 @@ async function startGeneration() {
     return;
   }
 
+  window.activeJobId = data.job_id;
   byId("generate").disabled = true;
+  byId("cancel").disabled = false;
   byId("job-state").textContent = "QUEUED";
   setProgress(0, "Starting generation");
   addLog(`Generation queued · ${data.job_id.slice(0, 8)}`);
@@ -95,6 +97,13 @@ async function startGeneration() {
       addLog("Generation completed.", "success");
       events.close();
       byId("generate").disabled = false;
+      byId("cancel").disabled = true;
+    } else if (event.type === "cancelled") {
+      byId("job-state").textContent = "CANCELLED";
+      addLog("Generation interrupted. GPU staging memory released.", "muted");
+      events.close();
+      byId("generate").disabled = false;
+      byId("cancel").disabled = true;
     } else if (event.type === "error") {
       byId("job-state").textContent = "FAILED";
       addLog(event.error, "error");
@@ -108,6 +117,15 @@ async function startGeneration() {
   };
 }
 
+async function cancelGeneration() {
+  const jobId = window.activeJobId;
+  if (!jobId) return;
+  byId("cancel").disabled = true;
+  addLog("Stop requested. Waiting for the current transformer block to finish...");
+  await fetch(`/api/jobs/${jobId}/cancel`, {method: "POST"});
+}
+
+byId("cancel").addEventListener("click", cancelGeneration);
 byId("generate").addEventListener("click", startGeneration);
 byId("save-settings").addEventListener("click", saveSettings);
 loadStatus().catch((error) => addLog(error.message, "error"));
