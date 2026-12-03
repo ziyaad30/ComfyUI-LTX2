@@ -24,7 +24,8 @@ class LTX2StudioEngine:
         payload: dict[str, Any],
         settings: dict[str, Any],
         progress: Callable[[dict[str, Any]], None],
+        cancel_event,
     ) -> dict[str, Any]:
         if self._implementation is None:
             raise RuntimeError(self._message)
-        return self._implementation.generate(payload, settings, progress)
+        return self._implementation.generate(payload, settings, progress, cancel_event)
