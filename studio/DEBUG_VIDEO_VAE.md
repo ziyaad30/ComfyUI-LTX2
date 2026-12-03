@@ -20,3 +20,6 @@ python studio/debug_app.py
 ```
 
 Open http://127.0.0.1:5555/. Run Test 001 first, then Test 002 with the same image and dimensions.
+
+
+Test 002 selects the same LTX VAE working dtypes as ComfyUI: BF16 when CUDA supports it, otherwise FP32. It does not use FP16. Its result is marked PASS only when both latent and decoded tensor comparisons meet strict parity tolerances; otherwise it reports FAIL.
