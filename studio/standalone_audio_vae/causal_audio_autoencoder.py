@@ -10,7 +10,8 @@ from .pixel_norm import PixelNorm
 
 import logging
 
-ops = torch.nn
+from types import SimpleNamespace
+ops = SimpleNamespace(Conv=nn.Conv2d, Conv2d=nn.Conv2d, Linear=nn.Linear)
 
 
 class StringConvertibleEnum(Enum):
