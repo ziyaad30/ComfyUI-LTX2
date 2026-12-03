@@ -18,6 +18,7 @@ app = Flask(__name__, template_folder="templates", static_folder="static")
 engine = LTX2StudioEngine()
 jobs: dict[str, dict[str, Any]] = {}
 job_events: dict[str, Queue] = {}
+job_cancel: dict[str, threading.Event] = {}
 jobs_lock = threading.Lock()
 
 
@@ -62,11 +63,17 @@ def run_job(job_id: str, payload: dict[str, Any]) -> None:
             payload,
             load_settings(),
             lambda data: publish(job_id, {"type": "progress", **data}),
+            job_cancel[job_id],
         )
         with jobs_lock:
             jobs[job_id].update(status="completed", result=result)
         publish(job_id, {"type": "complete", "result": result})
     except Exception as exc:
+        if type(exc).__name__ == "LTX2GenerationCancelled":
+            with jobs_lock:
+                jobs[job_id].update(status="cancelled")
+            publish(job_id, {"type": "cancelled"})
+            return
         message = f"{type(exc).__name__}: {exc}"
         with jobs_lock:
             jobs[job_id].update(status="failed", error=message)
@@ -121,6 +128,7 @@ def api_generate():
     with jobs_lock:
         jobs[job_id] = {"id": job_id, "status": "queued"}
         job_events[job_id] = Queue()
+        job_cancel[job_id] = threading.Event()
 
     worker = threading.Thread(
         target=run_job,
@@ -130,6 +138,21 @@ def api_generate():
     )
     worker.start()
     return jsonify({"job_id": job_id, "status": "queued"})
+
+
+@app.post("/api/jobs/<job_id>/cancel")
+def api_cancel_job(job_id: str):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        cancel_event = job_cancel.get(job_id)
+        if job is None or cancel_event is None:
+            return jsonify({"error": "Unknown generation job."}), 404
+        if job["status"] in {"completed", "failed", "cancelled"}:
+            return jsonify({"status": job["status"], "cancelled": False})
+        cancel_event.set()
+        job["status"] = "cancelling"
+    publish(job_id, {"type": "status", "status": "cancelling"})
+    return jsonify({"status": "cancelling", "cancelled": True})
 
 
 @app.get("/api/jobs/<job_id>")
@@ -153,7 +176,7 @@ def api_job_events(job_id: str):
             try:
                 event = queue.get(timeout=20)
                 yield f"data: {json.dumps(event)}\n\n"
-                if event.get("type") in {"complete", "error"}:
+                if event.get("type") in {"complete", "error", "cancelled"}:
                     break
             except Empty:
                 yield ": keep-alive\n\n"
