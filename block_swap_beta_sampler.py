@@ -715,6 +715,16 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
                 self._staged_tables[name] = staged
                 self._staged_bytes += nbytes
 
+        for table_name in table_names:
+            name = self.prefix + table_name
+            info = self.reader.tensor_info(name)
+            width, rows = map(int, info.shape)
+            staged, nbytes = staging_pool.dense(
+                self.reader, name, (rows, width), torch.float32
+            )
+            self._staged_tables[name] = staged
+            self._staged_bytes += nbytes
+
         expected_linears = 28
         if len(self._staged_linears) != expected_linears:
             self.release()
