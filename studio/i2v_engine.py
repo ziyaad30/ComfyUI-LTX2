@@ -186,9 +186,8 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 5.5, "Encoding reference image with the LTX-2 video VAE")
-            video_vae = self._load_vae(
-                str(Path(settings["video_vae_path"]).expanduser()),
-                audio=False,
+            video_vae = self._load_video_vae(
+                str(Path(settings["video_vae_path"]).expanduser())
             )
             _, height_scale_factor, width_scale_factor = video_vae.downscale_index_formula
             latent_samples = video_latent["samples"].clone()
@@ -218,7 +217,9 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 "samples": latent_samples,
                 "noise_mask": noise_mask,
             }
-            del reference_image, image_tensor, pixels, encoded_image, video_vae
+            del reference_image, image_tensor, pixels, encoded_image
+            video_vae.close()
+            del video_vae
             video_vae = None
             gc.collect()
             comfy.model_management.unload_all_models()
@@ -269,9 +270,8 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 91, "Loading and decoding video VAE")
-            video_vae = self._load_vae(
-                str(Path(settings["video_vae_path"]).expanduser()),
-                audio=False,
+            video_vae = self._load_video_vae(
+                str(Path(settings["video_vae_path"]).expanduser())
             )
             with torch.inference_mode():
                 video_images = video_vae.decode(sampled_video["samples"])
@@ -283,7 +283,9 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 frame_rate,
                 video_path,
             )
-            del video_images, video_vae
+            del video_images
+            video_vae.close()
+            del video_vae
             video_vae = None
             gc.collect()
             comfy.model_management.unload_all_models()
