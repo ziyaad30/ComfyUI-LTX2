@@ -134,7 +134,7 @@ def encode():
     if width < 64 or height < 64 or width % 32 or height % 32:
         return jsonify({"error": "Width and height must be at least 64 and divisible by 32."}), 400
 
-    suffix = Path(secure_filename(image.filename)).suffix.lower()
+    suffix = Path(image.filename).suffix.lower()
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
         return jsonify({"error": "Supported formats: PNG, JPG and WebP."}), 400
 
