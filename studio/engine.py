@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import gc
 import importlib
 import logging
 import math
@@ -26,13 +25,6 @@ class LTX2StudioEngine:
         self._output_dir = Path(__file__).resolve().parent / "outputs"
 
     def _configure_imports(self, settings: dict[str, Any]) -> None:
-        comfy_root = Path(str(settings.get("comfyui_root", "")).strip()).expanduser()
-        if not comfy_root.is_dir():
-            raise FileNotFoundError(f"ComfyUI root does not exist: {comfy_root}")
-        comfy_root_text = str(comfy_root.resolve())
-        if comfy_root_text not in sys.path:
-            sys.path.insert(0, comfy_root_text)
-
         # Load this repository's modules under a private package name. This keeps
         # their relative imports working without importing/registering ComfyUI nodes.
         package_name = "_ltx2_studio_core"
@@ -76,11 +68,10 @@ class LTX2StudioEngine:
             )
 
         import av
-        import comfy.model_management
         import gguf
         import safetensors
 
-        del av, comfy, gguf, safetensors
+        del av, gguf, safetensors
 
     def is_ready(self, settings: dict[str, Any] | None = None) -> bool:
         if settings is None:
@@ -194,7 +185,6 @@ class LTX2StudioEngine:
         self._validate_settings(settings)
 
         import torch
-        import comfy.model_management
 
         gguf_handle = None
         gemma_handle = None
@@ -294,8 +284,8 @@ class LTX2StudioEngine:
                 close_llm()
             gemma_handle = None
             del llm
-            gc.collect()
-            torch.cuda.empty_cache()
+            from standalone_runtime.model_management import collect_runtime_garbage
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 5, "Loading audio VAE and preparing AV latents")
@@ -303,7 +293,8 @@ class LTX2StudioEngine:
                 str(Path(settings["audio_vae_path"]).expanduser()),
                 audio=True,
             )
-            latent_device = comfy.model_management.intermediate_device()
+            from standalone_runtime.model_management import intermediate_device
+            latent_device = intermediate_device()
             video_latent = {
                 "samples": torch.zeros(
                     (
@@ -371,10 +362,8 @@ class LTX2StudioEngine:
             audio_vae.close()
             del audio_vae
             audio_vae = None
-            gc.collect()
-            comfy.model_management.unload_all_models()
-            comfy.model_management.soft_empty_cache()
-            torch.cuda.empty_cache()
+            from standalone_runtime.model_management import collect_runtime_garbage
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 91, "Loading and decoding video VAE")
@@ -395,10 +384,8 @@ class LTX2StudioEngine:
             video_vae.close()
             del video_vae
             video_vae = None
-            gc.collect()
-            comfy.model_management.unload_all_models()
-            comfy.model_management.soft_empty_cache()
-            torch.cuda.empty_cache()
+            from standalone_runtime.model_management import collect_runtime_garbage
+            collect_runtime_garbage()
 
             self._check_cancelled(cancel_event, cancelled_error)
             elapsed = time.perf_counter() - started
@@ -444,8 +431,7 @@ class LTX2StudioEngine:
             del video_latent, audio_latent, sampled_video, sampled_audio, gguf_handle
             gc.collect()
             try:
-                comfy.model_management.unload_all_models()
+                from standalone_runtime.model_management import collect_runtime_garbage
+                collect_runtime_garbage()
             except Exception:
-                pass
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+                log.exception("Standalone runtime cleanup failed")
