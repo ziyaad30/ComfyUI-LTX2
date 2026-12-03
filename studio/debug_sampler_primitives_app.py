@@ -3,6 +3,8 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -76,7 +78,7 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-COMFY-INDEPENDENCE-006"
+    test_id = "LTX2-STUDIO-COMFY-INDEPENDENCE-007"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -118,7 +120,51 @@ def run_test():
             gpu_only=bool(getattr(comfy_mm.args, "gpu_only", False))
         )
         registered_comfy_models = len(getattr(comfy_mm, "current_loaded_models", ()))
+        import_script = """
+import json, sys
+from pathlib import Path
+repo = Path.cwd()
+sys.path.insert(0, str(repo / "studio"))
+sys.path.insert(0, str(repo))
+import engine, i2v_engine
+runner = engine.LTX2StudioEngine()
+runner._configure_imports({})
+sampler = runner._core("block_swap_beta_sampler")
+runtime = runner._core("runtime_model")
+loaded_comfy = [name for name in sys.modules if name == "comfy" or name.startswith("comfy.")]
+print(json.dumps({
+    "engine_imported": True,
+    "i2v_engine_imported": True,
+    "sampler_imported": sampler.__name__,
+    "runtime_imported": runtime.__name__,
+    "comfy_modules_loaded": loaded_comfy,
+    "comfy_root_on_sys_path": any("ComfyUI" in str(p) for p in sys.path),
+}))
+if loaded_comfy:
+    raise SystemExit(3)
+"""
+        clean_env = os.environ.copy()
+        clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        clean_env.pop("LTX2_COMFY_ROOT", None)
+        smoke = subprocess.run(
+            [sys.executable, "-c", import_script],
+            cwd=str(REPO_ROOT),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if smoke.returncode != 0:
+            raise RuntimeError(
+                "Comfy-free production import smoke test failed: "
+                + (smoke.stderr or smoke.stdout)[-1800:]
+            )
+        import_report = json.loads(smoke.stdout.strip().splitlines()[-1])
         checks = {
+            "production_engines_import_without_comfyui": import_report["engine_imported"] and import_report["i2v_engine_imported"],
+            "production_sampler_and_runtime_import_without_comfyui": bool(import_report["sampler_imported"] and import_report["runtime_imported"]),
+            "no_comfy_modules_loaded_in_clean_process": not import_report["comfy_modules_loaded"],
+            "comfy_root_not_added_to_production_sys_path": not import_report["comfy_root_on_sys_path"],
             "intermediate_device_matches_comfy_policy": actual_intermediate == expected_intermediate,
             "standalone_latent_device_is_not_inference_fallback": (
                 actual_intermediate.type in ("cpu", "cuda")
@@ -218,6 +264,7 @@ def run_test():
             "result": "PASS",
             "backend": "Standalone Studio lifecycle + AV sampler parity vs installed ComfyUI references",
             "comfyui_root": str(comfy_root),
+            "clean_process_import_smoke": import_report,
             "intermediate_device": str(actual_intermediate),
             "comfy_intermediate_device": str(expected_intermediate),
             "comfy_registered_models": registered_comfy_models,
