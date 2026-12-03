@@ -75,7 +75,7 @@ def health():
 @app.post("/api/test")
 def run_test():
     import torch
-    test_id = "LTX2-STUDIO-MODEL-MANAGEMENT-PARITY-005"
+    test_id = "LTX2-STUDIO-COMFY-INDEPENDENCE-006"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -134,14 +134,17 @@ def run_test():
             "sampler_no_longer_imports_comfy_rope": "comfy.ldm.lightricks.model" not in source,
             "engine_no_longer_imports_unused_comfy_sd": "import comfy.sd" not in engine_source,
             "engine_no_longer_imports_unused_comfy_utils": "import comfy.utils" not in engine_source,
-            "engine_keeps_model_management_for_final_stage": "import comfy.model_management" in engine_source,
-            "engine_comfy_dependencies_are_model_management_only": all(("comfy.model_management" in line) or ("comfy." not in line) for line in engine_source.splitlines()),
-            "i2v_comfy_dependencies_are_model_management_only": all(("comfy.model_management" in line) or ("comfy." not in line) for line in i2v_source.splitlines()),
+            "engine_has_no_comfy_dependencies": "comfy." not in engine_source and "comfyui_root" not in engine_source,
+            "engine_has_no_comfy_imports": "comfy." not in engine_source,
+            "i2v_has_no_comfy_imports": "comfy." not in i2v_source,
             "i2v_uses_standalone_resize": "from standalone_runtime.primitives import common_upscale" in i2v_source and "comfy.utils" not in i2v_source,
             "i2v_uses_standalone_video_vae": "from standalone_video_vae.runtime import StandaloneVideoVAE" in i2v_source,
             "engine_uses_standalone_audio_vae": "studio.standalone_audio_vae.runtime" in engine_source,
             "engine_uses_standalone_video_vae": "studio.standalone_video_vae.runtime" in engine_source,
             "engine_uses_standalone_video_saver": "studio.standalone_video_saver" in engine_source,
+            "engine_uses_standalone_runtime_cleanup": "collect_runtime_garbage()" in engine_source,
+            "i2v_uses_standalone_runtime_cleanup": "collect_runtime_garbage()" in i2v_source,
+            "engines_use_standalone_intermediate_device": "intermediate_device()" in engine_source and "intermediate_device()" in i2v_source,
         }
         device = "cuda"
         gen = torch.Generator(device=device).manual_seed(5501)
@@ -205,7 +208,7 @@ def run_test():
         return jsonify({
             "test_id": test_id,
             "result": "PASS",
-            "backend": "Standalone model-management policy + AV sampler parity vs installed ComfyUI",
+            "backend": "Standalone Studio lifecycle + AV sampler parity vs installed ComfyUI references",
             "comfyui_root": str(comfy_root),
             "intermediate_device": str(actual_intermediate),
             "comfy_intermediate_device": str(expected_intermediate),
