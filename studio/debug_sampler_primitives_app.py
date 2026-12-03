@@ -78,7 +78,7 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-014"
+    test_id = "LTX2-STUDIO-STANDALONE-RUNTIME-MODEL-015"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -116,7 +116,8 @@ def run_test():
         engine_source = (ROOT / "engine.py").read_text(encoding="utf-8")
         i2v_source = (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
         app_source = (ROOT / "app.py").read_text(encoding="utf-8")
-        for source_text in (engine_source, i2v_source, app_source):
+        runtime_model_source = (ROOT / "standalone_runtime" / "runtime_model.py").read_text(encoding="utf-8")
+        for source_text in (engine_source, i2v_source, app_source, runtime_model_source):
             ast.parse(source_text)
         expected_intermediate = comfy_mm.intermediate_device()
         actual_intermediate = standalone_intermediate_device(
@@ -133,7 +134,7 @@ import engine, i2v_engine
 runner = engine.LTX2StudioEngine()
 runner._configure_imports({})
 sampler = runner._core("block_swap_beta_sampler")
-runtime = runner._core("runtime_model")
+runtime = runner._core("studio.standalone_runtime.runtime_model")
 loaded_comfy = [name for name in sys.modules if name == "comfy" or name.startswith("comfy.")]
 print("LTX2_IMPORT_SMOKE_JSON=" + json.dumps({
     "engine_imported": True,
@@ -179,6 +180,18 @@ if loaded_comfy:
             "production_engines_import_without_comfyui": import_report["engine_imported"] and import_report["i2v_engine_imported"],
             "production_sampler_and_runtime_import_without_comfyui": bool(import_report["sampler_imported"] and import_report["runtime_imported"]),
             "standalone_connector_imports_without_comfyui": bool(import_report.get("connectors_imported")),
+            "standalone_runtime_model_imports_without_comfyui": import_report["runtime_imported"] == "_ltx2_studio_core.studio.standalone_runtime.runtime_model",
+            "standalone_runtime_model_has_no_comfy_dependencies": "comfy." not in runtime_model_source,
+            "production_engines_use_standalone_runtime_model": (
+                'self._core("studio.standalone_runtime.runtime_model")' in engine_source
+                and 'self._core("studio.standalone_runtime.runtime_model")' in i2v_source
+            ),
+            "sampler_uses_standalone_runtime_model": "from .studio.standalone_runtime.runtime_model import LTX2NativeRuntime" in source,
+            "sampler_runtime_class_identity_matches": (
+                sampler.LTX2NativeRuntime is importlib.import_module(
+                    "_ltx2_studio_core.studio.standalone_runtime.runtime_model"
+                ).LTX2NativeRuntime
+            ),
             "connectors_source_has_no_comfy_dependencies": "comfy." not in (REPO_ROOT / "connectors.py").read_text(encoding="utf-8"),
             "connector_test_does_not_import_ambiguous_app_package": not any(line.strip() == "from app import load_settings" for line in Path(__file__).read_text(encoding="utf-8").splitlines()),
             "connector_implementation_has_no_comfy_dependencies": "comfy." not in (ROOT / "standalone_runtime" / "embeddings_connector.py").read_text(encoding="utf-8"),
@@ -220,8 +233,32 @@ if loaded_comfy:
             "i2v_closes_temporary_audio_vae": "audio_vae.close()\n            del audio_vae" in i2v_source,
             "engines_use_standalone_intermediate_device": "intermediate_device()" in engine_source and "intermediate_device()" in i2v_source,
         }
-        # Exercise both production AV connectors with the real checkpoint, not random weights.
+        # Validate the standalone runtime container and block-trim callback without
+        # forcing a Windows working-set trim during this isolated test.
         import importlib
+        standalone_runtime_model = importlib.import_module(
+            "_ltx2_studio_core.studio.standalone_runtime.runtime_model"
+        )
+        trimmer = standalone_runtime_model.LTX2WorkingSetTrimmer(interval=2)
+        trim_calls = []
+        trimmer.trim = lambda: trim_calls.append(True) or True
+        trimmer(None, None, None)
+        trimmer(None, None, None)
+        trimmer(None, None, None)
+        runtime_shell = standalone_runtime_model.LTX2RuntimeModel(trim_interval_blocks=2)
+        runtime_instance = standalone_runtime_model.LTX2NativeRuntime(
+            runtime_shell, object(), "standalone runtime lifecycle test"
+        )
+        checks["standalone_runtime_trimmer_interval"] = (
+            trimmer.completed == 3 and len(trim_calls) == 1
+            and runtime_shell._ltx2_working_set_trimmer.interval == 2
+        )
+        checks["standalone_runtime_container_retains_gguf_handle"] = (
+            runtime_instance.handle is not None
+            and runtime_instance.model is runtime_shell
+            and runtime_instance.report == "standalone runtime lifecycle test"
+        )
+        # Exercise both production AV connectors with the real checkpoint, not random weights.
         # Read Studio settings directly. Never import "app": the host environment
         # may already contain an unrelated top-level package named app.
         settings_path = ROOT / "settings.json"
@@ -325,7 +362,7 @@ if loaded_comfy:
         return jsonify({
             "test_id": test_id,
             "result": "PASS",
-            "backend": "Standalone Studio lifecycle + AV sampler parity vs installed ComfyUI references",
+            "backend": "Standalone Studio runtime-model lifecycle + AV sampler parity vs installed ComfyUI references",
             "comfyui_root": str(comfy_root),
             "clean_process_import_smoke": import_report,
             "standalone_connector_forward": connector_reports,
