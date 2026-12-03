@@ -429,7 +429,6 @@ class LTX2StudioEngine:
                     pass
             del gemma_handle, audio_vae, video_vae
             del video_latent, audio_latent, sampled_video, sampled_audio, gguf_handle
-            gc.collect()
             try:
                 from standalone_runtime.model_management import collect_runtime_garbage
                 collect_runtime_garbage()
