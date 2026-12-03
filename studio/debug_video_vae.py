@@ -202,8 +202,9 @@ def encode_reference_image(
         decoded_audio_samples = 0
         audio_probe = av.open(io.BytesIO(mp4_bytes), mode="r", format="mp4")
         try:
-            audio_streams = [stream for stream in audio_probe.streams if stream.type == "audio"]
-            for decoded_frame in audio_probe.decode(audio=audio_streams[0].index):
+            # PyAV's audio= selector is the ordinal among audio streams, not
+            # the container-wide stream.index (which is commonly 1 after video).
+            for decoded_frame in audio_probe.decode(audio=0):
                 decoded_audio_samples += int(decoded_frame.samples)
         finally:
             audio_probe.close()
