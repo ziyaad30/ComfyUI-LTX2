@@ -199,7 +199,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 image_tensor.movedim(-1, 1), target_width, target_height, "bilinear", "center"
             ).movedim(1, -1)
             # Add the single reference frame as the temporal axis expected by the 5D video VAE.
-            encoded_image = video_vae.encode(pixels[:, None, :, :, :3])
+            encoded_image = video_vae.encode(pixels[:, :, :, :3])
             if encoded_image.ndim != 5 or encoded_image.shape[1] != 128:
                 raise RuntimeError(f"Unexpected encoded reference latent shape: {tuple(encoded_image.shape)}")
             if encoded_image.shape[2] > latent_samples.shape[2]:
