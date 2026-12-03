@@ -5,6 +5,8 @@ const PERSISTED_INPUTS = [
   "prompt", "steps", "duration", "fps", "frames", "width", "height", "seed",
   "comfyui_root", "gguf_path", "gemma_model_path", "connector_path",
   "video_vae_path", "audio_vae_path",
+  "i2v-prompt", "i2v-strength", "i2v-steps", "i2v-duration", "i2v-fps",
+  "i2v-frames", "i2v-width", "i2v-height", "i2v-seed",
 ];
 
 function saveLastInputs() {
@@ -30,21 +32,21 @@ function restoreLastInputs() {
       }
     }
     updateFrameEstimate();
+    updateFrameEstimate("i2v-");
   } catch (error) {
     // Ignore invalid or unavailable browser storage.
   }
 }
 
-function updateFrameEstimate() {
-  const duration = Number(byId("duration").value);
-  const fps = Number(byId("fps").value);
+function updateFrameEstimate(prefix = "") {
+  const duration = Number(byId(prefix + "duration").value);
+  const fps = Number(byId(prefix + "fps").value);
   if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(fps) || fps <= 0) return;
   const intervals = Math.max(1, Math.floor((duration * fps / 8) + 0.5));
   const frames = intervals * 8 + 1;
   const actualDuration = (frames - 1) / fps;
-  byId("frames").value = frames;
-  byId("duration-estimate").textContent =
-    `Actual duration: ${actualDuration.toFixed(2)} s · ${frames} frames`;
+  byId(prefix + "frames").value = frames;
+  byId(prefix + "duration-estimate").textContent = "Actual duration: " + actualDuration.toFixed(2) + " s · " + frames + " frames";
 }
 
 async function updateSystemMonitor() {
