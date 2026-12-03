@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from collections import Counter
 from pathlib import Path
@@ -43,7 +44,7 @@ def inspect_video_vae_checkpoint(checkpoint_path: str) -> dict:
             shape = tuple(int(value) for value in tensor_slice.get_shape())
             dtype = str(tensor_slice.get_dtype())
             dtype_counts[dtype] += 1
-            total_parameters += int(__import__("math").prod(shape))
+            total_parameters += math.prod(shape)
             prefix = key.split(".", 1)[0]
             prefix_counts[prefix] += 1
             if len(examples) < 24:
@@ -71,6 +72,6 @@ def inspect_video_vae_checkpoint(checkpoint_path: str) -> dict:
         "cuda_total_vram_mb": round(properties.total_memory / 1048576, 1),
         "weights_loaded": False,
         "host_tensor_copies": 0,
-        "cuda_tensor_allocations": 0,
+        "checkpoint_weight_tensor_reads": 0,
         "elapsed_seconds": round(elapsed, 3),
     }
