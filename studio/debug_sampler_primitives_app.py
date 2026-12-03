@@ -97,6 +97,8 @@ def run_test():
             "sampler_no_longer_imports_comfy_patchifiers": "comfy.ldm.lightricks.symmetric_patchifier" not in source,
             "sampler_no_longer_imports_comfy_reshape_mask": "from comfy.utils import reshape_mask" not in source,
             "sampler_no_longer_imports_comfy_timestep_embedding": "from comfy.ldm.lightricks.model import get_timestep_embedding" not in source,
+            "sampler_no_longer_imports_comfy_progress_bar": "from comfy.utils import ProgressBar" not in source and "progress.update_absolute" not in source,
+            "sampler_keeps_native_progress_callback": "report_progress(si, bi + 1" in source,
         }
         device = "cuda"
         gen = torch.Generator(device=device).manual_seed(5501)
@@ -158,4 +160,4 @@ def run_test():
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5559, debug=False, threaded=False)
+    app.run(host="127.0.0.1", port=5555, debug=False, threaded=False)
