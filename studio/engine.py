@@ -385,7 +385,10 @@ class LTX2StudioEngine:
             self._report(progress, started, 84, "Decoding audio with the separate audio VAE")
             with torch.inference_mode():
                 audio_decoded = audio_vae.decode(sampled_audio["samples"])
-            audio_waveform = audio_decoded.movedim(-1, 1).to(device="cpu")
+            # AudioVAE.decode() already returns channel-first [batch, channels, samples].
+            # Keep this layout for VideoComponents; moving the sample axis here
+            # makes the channel count equal to the waveform length and breaks PyAV.
+            audio_waveform = audio_decoded.to(device="cpu")
             audio_sample_rate = int(audio_vae.first_stage_model.output_sample_rate)
             self._output_dir.mkdir(parents=True, exist_ok=True)
             del audio_decoded
