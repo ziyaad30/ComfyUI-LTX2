@@ -43,3 +43,10 @@ The production app remains untouched. To run the isolated debug bench on port 55
     python studio/debug_app.py
 
 Open http://127.0.0.1:5555. Test 006 independently inspects the configured VAE checkpoint's safetensors metadata without importing ComfyUI or loading its weights. Test 007 maps the architecture from the embedded VAE config and tensor shapes. Test 008 inventories every tensor name, shape, dtype and inferred layer kind. Both remain metadata-only: no weight loading and no ComfyUI imports. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. No intermediate files are written.
+
+
+### Test 009 — ComfyUI LTX-2 VAE config parity
+
+Compares the checkpoint's embedded VAE config against ComfyUI's LTX-2 VAE v2 definition (VideoVAE.get_default_config(version=2)) without importing ComfyUI or reading tensor weights. This is the source-of-truth config audit before implementing the standalone VAE.
+
+Reference implementation: [ComfyUI causal_video_autoencoder.py](https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/ldm/lightricks/vae/causal_video_autoencoder.py). The architecture and configuration are being independently implemented in Studio; ComfyUI is credited as the reference.
