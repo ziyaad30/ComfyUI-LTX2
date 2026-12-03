@@ -146,11 +146,13 @@ class StandaloneVideoVAE:
         # Match ComfyUI's LTX VAE working_dtypes exactly: [BF16, FP32].
         # ComfyUI falls back to FP32 when the GPU cannot execute BF16 (e.g. GTX 1650).
         # FP16 is deliberately not selected because it is not a ComfyUI working dtype.
-        self.dtype = (
-            torch.bfloat16
-            if torch.cuda.is_bf16_supported()
-            else torch.float32
-        )
+        # Match ComfyUI model_management.should_use_bf16():
+        # NVIDIA BF16 is selected only on compute capability 8.0+.
+        # torch.cuda.is_bf16_supported() alone can report emulated support
+        # on older GPUs (including Turing), which ComfyUI deliberately rejects.
+        cuda_props = torch.cuda.get_device_properties(self.device)
+        native_bf16 = cuda_props.major >= 8
+        self.dtype = torch.bfloat16 if native_bf16 else torch.float32
 
         torch.cuda.synchronize(self.device)
         _, total_bytes = torch.cuda.mem_get_info(self.device)
