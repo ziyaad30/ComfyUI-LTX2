@@ -142,8 +142,14 @@ class LTX2StudioEngine:
         return vae
 
     def _load_video_vae(self, path: str):
+        import torch
+
         runtime = self._core("studio.standalone_video_vae.runtime")
-        vae = runtime.StandaloneVideoVAE(path)
+        # Keep checkpoint weights compact in host RAM; active CUDA modules
+        # are still staged in FP32 on GPUs without native BF16 support.
+        vae = runtime.StandaloneVideoVAE(
+            path, cpu_storage_dtype=torch.bfloat16
+        )
         vae.downscale_index_formula = (8, 32, 32)
         return vae
 
