@@ -69,7 +69,7 @@ audio{width:100%;margin-top:14px}.note{font-size:12px}
 <p class="sub">Audio VAE test bench on port 5555. First establish the exact ComfyUI native baseline; then compare the standalone encoder and decoder against the same uploaded audio. No audio or latent files are written to disk.</p>
 <section class="panel">
 <label for="audio">Source audio (WAV, MP3, FLAC, M4A, OGG)</label><input id="audio" type="file" accept="audio/*">
-<button id="baseline" onclick="runBaseline()">Test 001 · ComfyUI native Audio VAE</button>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="baseline" onclick="runBaseline()">Test 001 · ComfyUI native Audio VAE</button><button id="standalone" onclick="runStandalone()">Test 002 · Standalone Audio VAE</button></div>
 <p class="note">Use a short audio sample (up to 30 seconds). Keep the same source file for the standalone comparison. The baseline latent and decoded waveform are held in RAM only.</p>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div>
@@ -88,6 +88,15 @@ async function runBaseline(){
   if(payload.audio_url){preview.src=payload.audio_url+"?v="+Date.now();preview.style.display="block";}else{preview.removeAttribute("src");preview.style.display="none";}
  }catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test 001 · ComfyUI native Audio VAE";}
+}
+async function runStandalone(){
+ const file=document.getElementById("audio").files[0],button=document.getElementById("standalone"),report=document.getElementById("report");
+ if(!file){report.textContent="Select the exact same source file used for Test 001.";return;}
+ button.disabled=true;button.textContent="Running standalone Audio VAE…";report.textContent="Loading standalone Audio VAE and comparing tensors against Test 001…";
+ const data=new FormData();data.append("audio",file);
+ try{const response=await fetch("/api/audio-standalone-roundtrip",{method:"POST",body:data}),payload=await response.json();fullReport=JSON.stringify(payload,null,2);report.textContent=fullReport;const preview=document.getElementById("preview");if(payload.audio_url){preview.src=payload.audio_url+"?v="+Date.now();preview.style.display="block";}}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test 002 · Standalone Audio VAE";}
 }
 async function copyAll(){
  const value=fullReport||document.getElementById("report").textContent;
@@ -238,6 +247,7 @@ def audio_comfy_roundtrip():
         _BASELINE[fingerprint] = {
             "latent": latent_cpu,
             "decoded": decoded_cpu,
+            "waveform": waveform.detach().to(device="cpu", dtype=torch.float32).contiguous(),
             "sample_rate": output_rate,
         }
         report = {
@@ -296,6 +306,65 @@ def audio_comfy_roundtrip():
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
+
+
+@app.post("/api/audio-standalone-roundtrip")
+def audio_standalone_roundtrip():
+    import time
+    import torch
+    from studio.standalone_audio_vae.runtime import StandaloneAudioVAE
+    upload = request.files.get("audio")
+    if upload is None or not upload.filename:
+        return jsonify({"test_id":"LTX2-AUDIO-VAE-STANDALONE-ENCODE-DECODE-002","result":"FAIL","error":"Select the same file used for Test 001."}),400
+    fingerprint = hashlib.sha256(upload.read()).hexdigest()
+    baseline = _BASELINE.get(fingerprint)
+    if baseline is None:
+        return jsonify({"test_id":"LTX2-AUDIO-VAE-STANDALONE-ENCODE-DECODE-002","result":"FAIL","error":"Run Test 001 first with this exact source file."}),409
+    started=time.perf_counter()
+    runtime=None
+    try:
+        checkpoint=Path(load_settings()["audio_vae_path"]).expanduser()
+        torch.cuda.synchronize()
+        allocated_before=torch.cuda.memory_allocated()/1024**2
+        runtime=StandaloneAudioVAE(str(checkpoint),device="cuda")
+        load_seconds=time.perf_counter()-started
+        encode_start=time.perf_counter()
+        with torch.inference_mode():
+            latent=runtime.encode(baseline["waveform"].to("cuda",dtype=torch.float32),sample_rate=44100)
+        torch.cuda.synchronize()
+        encode_seconds=time.perf_counter()-encode_start
+        decode_start=time.perf_counter()
+        with torch.inference_mode():
+            decoded=runtime.decode(latent)
+        torch.cuda.synchronize()
+        decode_seconds=time.perf_counter()-decode_start
+        latent_cpu=latent.detach().float().cpu().contiguous()
+        decoded_cpu=decoded.detach().float().cpu().contiguous()
+        ref_latent,ref_decoded=baseline["latent"],baseline["decoded"]
+        if tuple(latent_cpu.shape)!=tuple(ref_latent.shape):
+            raise RuntimeError(f"Latent shape mismatch: {tuple(latent_cpu.shape)} vs {tuple(ref_latent.shape)}")
+        if tuple(decoded_cpu.shape)!=tuple(ref_decoded.shape):
+            raise RuntimeError(f"Decoded shape mismatch: {tuple(decoded_cpu.shape)} vs {tuple(ref_decoded.shape)}")
+        ld=(latent_cpu-ref_latent).abs()
+        dd=(decoded_cpu-ref_decoded).abs()
+        audio_id=uuid.uuid4().hex
+        _AUDIO_PREVIEWS[audio_id]=_wav_bytes(decoded_cpu,int(baseline["sample_rate"]))
+        report={"test_id":"LTX2-AUDIO-VAE-STANDALONE-ENCODE-DECODE-002",
+            "result":"PASS" if ld.max().item()<=1e-4 and dd.max().item()<=1e-4 else "FAIL",
+            "backend":"Studio standalone Audio VAE runtime","checkpoint":str(checkpoint),"source_sha256":fingerprint,
+            "comparison_to_test_001":{"reference_available_for_same_input":True,"latent_max_abs_difference":float(ld.max()),"latent_mean_abs_difference":float(ld.mean()),"decoded_max_abs_difference":float(dd.max()),"decoded_mean_abs_difference":float(dd.mean())},
+            "latent_shape":list(latent_cpu.shape),"latent_dtype":str(latent.dtype),"decoded_shape":list(decoded_cpu.shape),"decoded_dtype":str(decoded.dtype),
+            "load_seconds":round(load_seconds,3),"encode_seconds":round(encode_seconds,3),"decode_seconds":round(decode_seconds,3),"total_seconds":round(time.perf_counter()-started,3),
+            "cuda_allocated_before_mb":round(allocated_before,1),"cuda_allocated_after_mb":round(torch.cuda.memory_allocated()/1024**2,1),
+            "output_sample_rate":int(baseline["sample_rate"]),"disk_writes":False,"audio_url":"/api/audio/"+audio_id}
+        return jsonify(report)
+    except Exception as exc:
+        log.exception("Standalone Audio VAE Test 002 failed")
+        return jsonify({"test_id":"LTX2-AUDIO-VAE-STANDALONE-ENCODE-DECODE-002","result":"FAIL","error":f"{type(exc).__name__}: {exc}","total_seconds":round(time.perf_counter()-started,3),"disk_writes":False}),500
+    finally:
+        if runtime is not None: runtime.close()
+        gc.collect()
+        if torch.cuda.is_available(): torch.cuda.empty_cache()
 
 @app.get("/api/audio/<audio_id>")
 def audio_preview(audio_id: str):
