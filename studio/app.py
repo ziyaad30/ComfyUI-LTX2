@@ -101,6 +101,7 @@ def run_job(job_id: str, payload: dict[str, Any]) -> None:
                 jobs[job_id].update(status="cancelled")
             publish(job_id, {"type": "cancelled"})
             return
+        app.logger.exception("Generation job %s failed", job_id)
         message = f"{type(exc).__name__}: {exc}"
         with jobs_lock:
             jobs[job_id].update(status="failed", error=message)
