@@ -58,3 +58,7 @@ The standalone PyTorch VAE implementation is ported into studio/standalone_video
 The port is derived from ComfyUI and carries its GPL-3.0 license and attribution in the package directory. ComfyUI runtime memory-management calls have been replaced with PyTorch/CUDA equivalents. The production app remains untouched.
 
 Test 010 explicitly recognizes three legacy checkpoint-only statistics buffers (`per_channel_statistics.channel`, `mean-of-stds`, and `mean-of-stds_over_std-of-means`). They are not used by the current VAE normalize/un-normalize path and are not registered by the current ComfyUI processor. The test verifies each present legacy buffer has shape `[128]`, then compares all active model tensors strictly. These are reported as ignored legacy statistics, not silently treated as model parameters.
+
+### Test 011 — Standalone CUDA VAE weight load and decode
+
+Loads all active checkpoint tensors directly into the standalone PyTorch VAE on CUDA and runs a minimal 1×128×1×2×2 latent decode. The GTX 1650 uses FP16 compute because Turing does not provide native BF16 arithmetic; source checkpoint tensors remain BF16 and are converted during transfer. A 512 MiB free-VRAM reserve is required before allocation. The test has no CPU fallback, writes no intermediate files, and reports tensor reads, output shape/finite status, and CUDA memory use. If the VRAM preflight fails, it exits before allocating the model.
