@@ -303,6 +303,7 @@ def video_vae_lifecycle_diagnostic():
     cycles = []
     first_latent = None
     first_decoded = None
+    runtime = None
     started = time.perf_counter()
 
     try:
@@ -334,6 +335,7 @@ def video_vae_lifecycle_diagnostic():
 
             runtime.close()
             del runtime, latent, decoded
+            runtime = None
             gc.collect()
             torch.cuda.empty_cache()
             cuda_after_close = torch.cuda.memory_allocated()
@@ -379,6 +381,9 @@ def video_vae_lifecycle_diagnostic():
             "disk_writes": False,
         }), 500
     finally:
+        if runtime is not None:
+            runtime.close()
+            runtime = None
         first_latent = None
         first_decoded = None
         gc.collect()
