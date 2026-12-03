@@ -1,5 +1,40 @@
 const byId = (id) => document.getElementById(id);
 
+const INPUT_STORAGE_KEY = "ltx2-studio:last-inputs:v1";
+const PERSISTED_INPUTS = [
+  "prompt", "steps", "duration", "fps", "frames", "width", "height", "seed",
+  "comfyui_root", "gguf_path", "gemma_model_path", "connector_path",
+  "video_vae_path", "audio_vae_path",
+];
+
+function saveLastInputs() {
+  try {
+    const values = {};
+    for (const id of PERSISTED_INPUTS) {
+      const element = byId(id);
+      if (element) values[id] = element.value;
+    }
+    localStorage.setItem(INPUT_STORAGE_KEY, JSON.stringify(values));
+  } catch (error) {
+    // Storage may be disabled or full; generation should still work.
+  }
+}
+
+function restoreLastInputs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INPUT_STORAGE_KEY) || "{}");
+    for (const id of PERSISTED_INPUTS) {
+      const element = byId(id);
+      if (element && Object.prototype.hasOwnProperty.call(saved, id)) {
+        element.value = saved[id];
+      }
+    }
+    updateFrameEstimate();
+  } catch (error) {
+    // Ignore invalid or unavailable browser storage.
+  }
+}
+
 function updateFrameEstimate() {
   const duration = Number(byId("duration").value);
   const fps = Number(byId("fps").value);
@@ -163,9 +198,27 @@ async function cancelGeneration() {
 byId("cancel").addEventListener("click", cancelGeneration);
 byId("generate").addEventListener("click", startGeneration);
 byId("save-settings").addEventListener("click", saveSettings);
-byId("duration").addEventListener("input", updateFrameEstimate);
-byId("fps").addEventListener("input", updateFrameEstimate);
+byId("duration").addEventListener("input", () => {
+  updateFrameEstimate();
+  saveLastInputs();
+});
+byId("fps").addEventListener("input", () => {
+  updateFrameEstimate();
+  saveLastInputs();
+});
+for (const id of PERSISTED_INPUTS) {
+  const element = byId(id);
+  if (element && id !== "duration" && id !== "fps") {
+    element.addEventListener("input", saveLastInputs);
+    element.addEventListener("change", saveLastInputs);
+  }
+}
 updateFrameEstimate();
-loadStatus().catch((error) => addLog(error.message, "error"));
+loadStatus()
+  .then(restoreLastInputs)
+  .catch((error) => {
+    restoreLastInputs();
+    addLog(error.message, "error");
+  });
 updateSystemMonitor();
 window.setInterval(updateSystemMonitor, 1000);
