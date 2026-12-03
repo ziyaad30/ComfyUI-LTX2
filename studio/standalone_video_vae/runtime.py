@@ -143,9 +143,14 @@ class StandaloneVideoVAE:
         if not self.path.is_file():
             raise FileNotFoundError(f"Video VAE checkpoint not found: {self.path}")
         self.device = torch.device("cuda:0")
-        # GTX 1650 does not support BF16 compute; checkpoint BF16 values are
-        # loaded as FP16 for CUDA execution, as validated by Test011.
-        self.dtype = torch.float16
+        # Match ComfyUI's LTX VAE working_dtypes exactly: [BF16, FP32].
+        # ComfyUI falls back to FP32 when the GPU cannot execute BF16 (e.g. GTX 1650).
+        # FP16 is deliberately not selected because it is not a ComfyUI working dtype.
+        self.dtype = (
+            torch.bfloat16
+            if torch.cuda.is_bf16_supported()
+            else torch.float32
+        )
 
         torch.cuda.synchronize(self.device)
         _, total_bytes = torch.cuda.mem_get_info(self.device)
