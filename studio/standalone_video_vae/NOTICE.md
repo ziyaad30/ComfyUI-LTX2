@@ -18,3 +18,11 @@ distributed under GPL-3.0-or-later; see LICENSE.
 
 Studio changes replace ComfyUI runtime services with standard PyTorch/CUDA
 operations. The production app and its imports are not modified by this port.
+
+The standalone runtime's weighted multidimensional overlap-tiling routine is
+adapted from ComfyUI's `comfy/utils.py`, function
+`tiled_scale_multidim`:
+https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/utils.py
+
+This routine is ported into Studio so video VAE encode/decode tiling no longer
+requires importing ComfyUI's VAE implementation or tiling utility.
