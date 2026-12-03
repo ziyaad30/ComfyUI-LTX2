@@ -70,6 +70,9 @@ img{display:none;max-width:100%;margin-top:14px;border-radius:8px;background:#08
 <div class="grid"><div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div></div>
 <div style="display:flex;gap:10px;flex-wrap:wrap"><button id="run" onclick="runVae()">Test 001 · ComfyUI reference</button><button id="standalone" onclick="runStandalone()">Test 002 · Standalone VAE</button></div>
+<div class="grid"><div><label for="frames">I2V frame count</label><input id="frames" type="number" min="1" step="8" value="49"></div>
+<div><label for="strength">Image strength</label><input id="strength" type="number" min="0" max="1" step="0.05" value="1"></div></div>
+<div style="margin-top:10px"><button id="i2v" onclick="runI2V()">Test 003 · I2V reference conditioning</button></div>
 <p class="note">Test 001 · ComfyUI's native VAE wrapper is the reference baseline. Image, latent and decoded preview stay in memory; nothing is written to disk.</p>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div>
@@ -101,6 +104,15 @@ async function runStandalone(){
   if(payload.preview_url){preview.src=payload.preview_url+"?v="+Date.now();preview.style.display="block";}else{preview.removeAttribute("src");preview.style.display="none";}
  }catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test 002 · Standalone VAE";}
+}
+async function runI2V(){
+ const file=document.getElementById("image").files[0],button=document.getElementById("i2v"),report=document.getElementById("report");
+ if(!file){report.textContent="Choose the reference image first.";return;}
+ button.disabled=true;button.textContent="Checking I2V conditioning…";report.textContent="Comparing ComfyUI and standalone reference-image encoding and latent/mask assembly…";
+ const data=new FormData();data.append("image",file);data.append("width",document.getElementById("width").value);data.append("height",document.getElementById("height").value);data.append("frames",document.getElementById("frames").value);data.append("strength",document.getElementById("strength").value);
+ try{const response=await fetch("/api/i2v-conditioning",{method:"POST",body:data}),payload=await response.json();fullReport=JSON.stringify(payload,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test 003 · I2V reference conditioning";}
 }
 async function copyAll(){
  const value=fullReport||document.getElementById("report").textContent;
@@ -368,6 +380,150 @@ def standalone_roundtrip():
             except Exception:
                 log.exception("Standalone VAE cleanup failed")
         vae = encoded = decoded = pixels = None
+        gc.collect()
+        try:
+            import comfy.model_management
+            comfy.model_management.unload_all_models()
+            comfy.model_management.soft_empty_cache()
+        except Exception:
+            pass
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+@app.post("/api/i2v-conditioning")
+def i2v_conditioning_test():
+    image_file = request.files.get("image")
+    if image_file is None or not image_file.filename:
+        return jsonify({"error": "Select a reference image."}), 400
+    width, height = int(request.form.get("width", 768)), int(request.form.get("height", 512))
+    frames, strength = int(request.form.get("frames", 49)), float(request.form.get("strength", 1.0))
+    if width < 64 or height < 64 or width % 32 or height % 32:
+        return jsonify({"error": "Width and height must be at least 64 and divisible by 32."}), 400
+    if frames < 1 or (frames - 1) % 8:
+        return jsonify({"error": "Frames must be 1, 9, 17, 25, 33, 41, 49, etc."}), 400
+    if not 0.0 <= strength <= 1.0:
+        return jsonify({"error": "Image strength must be between 0 and 1."}), 400
+
+    import time
+    import numpy as np
+    import torch
+    from PIL import Image
+    comfy_vae = standalone_vae = pixels = None
+    try:
+        configure_comfy_imports()
+        import comfy.model_management
+        import comfy.sd
+        import comfy.utils
+        from standalone_video_vae.runtime import StandaloneVideoVAE
+
+        settings = load_settings()
+        checkpoint = Path(settings["video_vae_path"]).expanduser()
+        if not checkpoint.is_file():
+            raise FileNotFoundError(f"Video VAE checkpoint not found: {checkpoint}")
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is required; CPU fallback is disabled.")
+        payload = image_file.read()
+        with Image.open(io.BytesIO(payload)) as source:
+            source_size = list(source.size)
+            rgb = np.asarray(source.convert("RGB")).copy()
+
+        comfy.model_management.unload_all_models()
+        comfy.model_management.soft_empty_cache()
+        gc.collect()
+        torch.cuda.empty_cache()
+        started = time.perf_counter()
+
+        image_tensor = torch.from_numpy(rgb).to(dtype=torch.float32).div_(255.0).unsqueeze(0)
+        image_tensor = image_tensor.to(device=comfy.model_management.intermediate_device())
+        pixels = comfy.utils.common_upscale(
+            image_tensor.movedim(-1, 1), width, height, "bilinear", "center"
+        ).movedim(1, -1).contiguous()
+
+        # Reference path: exactly the ComfyUI VAE wrapper used by I2V today.
+        state, metadata = comfy.utils.load_torch_file(str(checkpoint), return_metadata=True)
+        comfy_vae = comfy.sd.VAE(sd=state, metadata=metadata)
+        comfy_vae.throw_exception_if_invalid()
+        del state
+        with torch.inference_mode():
+            comfy_encoded = comfy_vae.encode(pixels[..., :3]).detach().to(device="cpu", dtype=torch.float32)
+        comfy_vae.close()
+        comfy_vae = None
+        gc.collect()
+        comfy.model_management.unload_all_models()
+        comfy.model_management.soft_empty_cache()
+        torch.cuda.empty_cache()
+
+        # Candidate path: the standalone VAE, with identical input pixels.
+        standalone_vae = StandaloneVideoVAE(str(checkpoint), allow_tiled_fallback=False)
+        with torch.inference_mode():
+            standalone_encoded = standalone_vae.encode(pixels[..., :3]).detach().to(device="cpu", dtype=torch.float32)
+        torch.cuda.synchronize()
+        elapsed = time.perf_counter() - started
+
+        latent_frames = ((frames - 1) // 8) + 1
+        template_shape = (1, 128, latent_frames, height // 32, width // 32)
+        comfy_template = torch.zeros(template_shape, dtype=torch.float32)
+        standalone_template = torch.zeros_like(comfy_template)
+        if comfy_encoded.shape[2] > latent_frames or standalone_encoded.shape[2] > latent_frames:
+            raise RuntimeError("Reference image latent exceeds the requested I2V latent template.")
+        comfy_template[:, :, :comfy_encoded.shape[2]] = comfy_encoded
+        standalone_template[:, :, :standalone_encoded.shape[2]] = standalone_encoded
+        comfy_mask = torch.ones((1, 1, latent_frames, 1, 1), dtype=torch.float32)
+        standalone_mask = torch.ones_like(comfy_mask)
+        comfy_mask[:, :, :comfy_encoded.shape[2]] = 1.0 - strength
+        standalone_mask[:, :, :standalone_encoded.shape[2]] = 1.0 - strength
+
+        same_shape = comfy_encoded.shape == standalone_encoded.shape
+        if same_shape:
+            latent_diff = (comfy_encoded - standalone_encoded).abs()
+            template_diff = (comfy_template - standalone_template).abs()
+            mask_diff = (comfy_mask - standalone_mask).abs()
+            metrics = {
+                "reference_latent_max_abs_difference": round(float(latent_diff.max()), 7),
+                "reference_latent_mean_abs_difference": round(float(latent_diff.mean()), 7),
+                "assembled_video_latent_max_abs_difference": round(float(template_diff.max()), 7),
+                "assembled_video_latent_mean_abs_difference": round(float(template_diff.mean()), 7),
+                "noise_mask_max_abs_difference": round(float(mask_diff.max()), 7),
+            }
+            passed = metrics["reference_latent_max_abs_difference"] <= 1e-3 and metrics["assembled_video_latent_max_abs_difference"] <= 1e-3 and metrics["noise_mask_max_abs_difference"] == 0
+        else:
+            metrics = {"shape_match": False, "comfyui_latent_shape": list(comfy_encoded.shape),
+                       "standalone_latent_shape": list(standalone_encoded.shape)}
+            passed = False
+
+        return jsonify({
+            "test_id": "LTX2-I2V-REFERENCE-CONDITIONING-003",
+            "result": "PASS" if passed else "FAIL",
+            "backend": "ComfyUI I2V reference path vs Studio standalone VAE",
+            "source_image_size": source_size,
+            "preprocessed_size": [width, height],
+            "video_latent_shape": list(comfy_template.shape),
+            "reference_latent_shape": list(comfy_encoded.shape),
+            "frames": frames,
+            "strength": strength,
+            "compute_dtype": str(standalone_vae.dtype),
+            "comparison": metrics,
+            "total_seconds": round(elapsed, 3),
+            "disk_writes": False,
+            "next_step": "If PASS, switch only I2V reference-image encoding to StandaloneVideoVAE; keep T2V and sampler unchanged." if passed else "Do not change I2V production code until this comparison passes."
+        })
+    except Exception as exc:
+        log.exception("I2V reference conditioning test failed")
+        return jsonify({"test_id": "LTX2-I2V-REFERENCE-CONDITIONING-003", "result": "ERROR",
+                        "error": f"{type(exc).__name__}: {exc}"}), 500
+    finally:
+        if comfy_vae is not None:
+            try:
+                comfy_vae.close()
+            except Exception:
+                pass
+        if standalone_vae is not None:
+            try:
+                standalone_vae.close()
+            except Exception:
+                pass
+        pixels = None
         gc.collect()
         try:
             import comfy.model_management
