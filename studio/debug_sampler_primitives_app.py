@@ -74,6 +74,7 @@ def health():
 
 @app.post("/api/test")
 def run_test():
+    import ast
     import torch
     test_id = "LTX2-STUDIO-COMFY-INDEPENDENCE-006"
     started = time.perf_counter()
@@ -109,6 +110,9 @@ def run_test():
         source = (REPO_ROOT / "block_swap_beta_sampler.py").read_text(encoding="utf-8")
         engine_source = (ROOT / "engine.py").read_text(encoding="utf-8")
         i2v_source = (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
+        app_source = (ROOT / "app.py").read_text(encoding="utf-8")
+        for source_text in (engine_source, i2v_source, app_source):
+            ast.parse(source_text)
         expected_intermediate = comfy_mm.intermediate_device()
         actual_intermediate = standalone_intermediate_device(
             gpu_only=bool(getattr(comfy_mm.args, "gpu_only", False))
@@ -134,6 +138,7 @@ def run_test():
             "sampler_no_longer_imports_comfy_rope": "comfy.ldm.lightricks.model" not in source,
             "engine_no_longer_imports_unused_comfy_sd": "import comfy.sd" not in engine_source,
             "engine_no_longer_imports_unused_comfy_utils": "import comfy.utils" not in engine_source,
+            "production_python_sources_parse": True,
             "engine_has_no_comfy_dependencies": "comfy." not in engine_source and "comfyui_root" not in engine_source,
             "engine_has_no_comfy_imports": "comfy." not in engine_source,
             "i2v_has_no_comfy_imports": "comfy." not in i2v_source,
