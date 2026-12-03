@@ -42,4 +42,4 @@ The production app remains untouched. To run the isolated debug bench on port 55
 
     python studio/debug_app.py
 
-Open http://127.0.0.1:5555. Test 006 independently inspects the configured VAE checkpoint's safetensors metadata without importing ComfyUI or loading its weights. It reports tensor names, shapes, dtypes and key groups. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. No intermediate files are written.
+Open http://127.0.0.1:5555. Test 006 independently inspects the configured VAE checkpoint's safetensors metadata without importing ComfyUI or loading its weights. Test 007 maps the architecture from the embedded VAE config and all tensor shapes, still without loading weights or importing ComfyUI. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. No intermediate files are written.
