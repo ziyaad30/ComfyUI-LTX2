@@ -11,7 +11,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template_string, request
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMFY_ROOT = r"C:\Users\User\PycharmProjects\pythonProject"
 DEFAULT_VIDEO_VAE = r"C:\Users\User\PycharmProjects\pythonProject\models\vae\LTX2_video_vae_bf16.safetensors"
 SETTINGS_PATH = ROOT / "settings.json"

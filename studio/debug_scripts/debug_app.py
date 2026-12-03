@@ -12,7 +12,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request, send_file
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = ROOT / "settings.json"
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024
 MAX_AUDIO_SECONDS = 30.0

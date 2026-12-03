@@ -10,7 +10,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMFY_ROOT = r"C:\Users\User\PycharmProjects\pythonProject"
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="[LTX2-UTIL-DEBUG] %(levelname)s: %(message)s")

@@ -12,7 +12,7 @@ from types import ModuleType
 
 from flask import Flask, jsonify, render_template_string
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = ROOT.parent
 DEFAULT_COMFY_ROOT = r"C:\Users\User\PycharmProjects\pythonProject"
 app = Flask(__name__)
