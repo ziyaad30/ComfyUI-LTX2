@@ -75,7 +75,7 @@ a{color:#9fc5ff}
 </style>
 </head>
 <body><div class="wrap">
-<h1>LTX-2 MP4 Round-trip · Debug Bench</h1>
+<h1>LTX-2 VAE Debug Bench</h1>
 <p class="sub">Isolated reference test on port 5555. This does not start or modify the production Studio app.</p>
 <div class="panel">
 <label for="image">Reference image (PNG, JPG or WebP)</label>
@@ -85,7 +85,7 @@ a{color:#9fc5ff}
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
 <div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
-<p class="note">Test 005: create an in-memory H.264 + AAC MP4, reopen it from memory, and independently decode both streams. The report confirms actual decoded frame and audio sample counts. Nothing is saved.</p>
+<p class="note">Test 006 inspects the VAE safetensors header without loading weights or importing ComfyUI. Test 005 remains available as the reference MP4 round-trip. Nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
