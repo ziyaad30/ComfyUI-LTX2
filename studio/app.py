@@ -28,7 +28,6 @@ DEFAULT_SETTINGS = {
     "gemma_model_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\gemma-3-12b-it-Q3_K_S.gguf",
     "connector_path": r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\ltx-2-19b-embeddings_connector_distill_bf16.safetensors",
     "vae_path": "",
-    "llama_cpp_path": "",
 }
 
 
@@ -112,7 +111,6 @@ def api_save_settings():
         "gemma_model_path",
         "connector_path",
         "vae_path",
-        "llama_cpp_path",
     }
     settings = {key: str(payload.get(key, "")).strip() for key in allowed}
     save_settings(settings)
