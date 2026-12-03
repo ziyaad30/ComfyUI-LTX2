@@ -1,5 +1,22 @@
 # ComfyUI-LTX2-Native
 
+## Standalone LTX-2 Studio
+
+Run the Flask Studio from the repository root using the same Python environment as ComfyUI:
+
+```powershell
+python studio/app.py
+```
+
+Open http://127.0.0.1:7860/. The interface has two separate generation tabs:
+
+- **Text to Video (T2V):** the existing Beta-parity AV block-swap generation path.
+- **Image to Video (I2V):** uploads a PNG/JPG/WebP reference image, encodes it with the LTX-2 video VAE, and applies the reference latent with a strength-controlled noise mask before using the same AV block-swap sampler.
+
+Both modes share the same model paths, progress display, output player, hardware monitor, cancellation handling, and server-side single-generation lock. The T2V engine remains separate and unchanged by the I2V implementation. I2V still requires a real generation test in the local ComfyUI Python/CUDA environment.
+
+---
+
 ## INIT-11 — block memory trimming and standalone native KSampler
 
 The native runtime now registers a post-forward hook on each of the 48 LTXAV
