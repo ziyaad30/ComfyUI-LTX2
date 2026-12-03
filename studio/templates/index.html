@@ -114,12 +114,12 @@
           <span class="chevron">⌄</span>
         </summary>
         <div class="path-fields">
-          <div class="field"><label for="comfyui_root">ComfyUI root</label><input id="comfyui_root" type="text" placeholder="C:\ComfyUI"></div>
-          <div class="field"><label for="gguf_path">LTX-2 GGUF checkpoint</label><input id="gguf_path" type="text" placeholder="Path to LTX-2 GGUF"></div>
-          <div class="field"><label for="gemma_model_path">Gemma model</label><input id="gemma_model_path" type="text" placeholder="Path to Gemma GGUF"></div>
-          <div class="field"><label for="connector_path">AV connector</label><input id="connector_path" type="text" placeholder="Path to connector safetensors"></div>
-          <div class="field"><label for="vae_path">Video/audio VAE</label><input id="vae_path" type="text" placeholder="VAE configuration/path"></div>
-          <div class="field"><label for="llama_cpp_path">Custom llama.cpp wheel folder (optional)</label><input id="llama_cpp_path" type="text" placeholder="Path to custom llama_cpp package"></div>
+          <div class="field"><label for="comfyui_root">ComfyUI root</label><input id="comfyui_root" type="text" placeholder="C:\Users\User\PycharmProjects\pythonProject"></div>
+          <div class="field"><label for="gguf_path">LTX-2 GGUF checkpoint</label><input id="gguf_path" type="text" placeholder="Select your LTX-2 GGUF in models\diffusion_models"></div>
+          <div class="field"><label for="gemma_model_path">Gemma model</label><input id="gemma_model_path" type="text" placeholder="Auto-filled: models\text_encoders\gemma-3-12b-it-Q3_K_S.gguf"></div>
+          <div class="field"><label for="connector_path">AV connector</label><input id="connector_path" type="text" placeholder="Auto-filled: models\text_encoders\ltx-2-19b-embeddings_connector_distill_bf16.safetensors"></div>
+          <div class="field"><label for="vae_path">Video/audio VAE</label><input id="vae_path" type="text" placeholder="Select the LTX-2 video/audio VAE file in models\vae"></div>
+          <div class="field"><label for="llama_cpp_path">Custom llama.cpp wheel folder (optional)</label><input id="llama_cpp_path" type="text" placeholder="Optional: folder containing your custom llama_cpp package"></div>
         </div>
         <button id="save-settings" class="secondary-button">Save paths</button>
         <span id="settings-message" class="helper-text"></span>
