@@ -74,7 +74,7 @@ a{color:#9fc5ff}
 </style>
 </head>
 <body><div class="wrap">
-<h1>LTX-2 Video + Audio Mux · Debug Bench</h1>
+<h1>LTX-2 MP4 Round-trip · Debug Bench</h1>
 <p class="sub">Isolated reference test on port 5555. This does not start or modify the production Studio app.</p>
 <div class="panel">
 <label for="image">Reference image (PNG, JPG or WebP)</label>
@@ -83,8 +83,8 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<button id="run" onclick="runEncode()">Run video + audio mux test</button>
-<p class="note">Test 004: encode/decode the image, repeat its decoded frame into a 1-second H.264 stream, and mux a synthetic 440 Hz AAC test tone. Everything stays in memory; nothing is saved.</p>
+<button id="run" onclick="runEncode()">Run MP4 round-trip test</button>
+<p class="note">Test 005: create an in-memory H.264 + AAC MP4, reopen it from memory, and independently decode both streams. The report confirms actual decoded frame and audio sample counts. Nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
@@ -107,7 +107,7 @@ async function runEncode(){
   if(payload.preview_url){preview.src=payload.preview_url;preview.style.display="block";}
   else{preview.removeAttribute("src");preview.style.display="none";}
  }catch(error){result.textContent=String(error);}
- finally{button.disabled=false;button.textContent="Run video writer test";}
+ finally{button.disabled=false;button.textContent="Run MP4 round-trip test";}
 }
 async function copyReport(){
  const reportText=document.getElementById("result").textContent;
