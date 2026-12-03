@@ -116,14 +116,6 @@ def run_job(job_id: str, payload: dict[str, Any]) -> None:
         with jobs_lock:
             jobs[job_id].update(status="failed", error=message)
         publish(job_id, {"type": "error", "error": message})
-    finally:
-        if payload.get("mode") == "i2v":
-            image_path = Path(str(payload.get("image_path", "")).strip())
-            try:
-                if image_path.resolve().parent == UPLOAD_DIR.resolve():
-                    image_path.unlink(missing_ok=True)
-            except OSError:
-                app.logger.warning("Could not remove temporary I2V upload: %s", image_path)
 
 
 @app.get("/")
