@@ -78,7 +78,7 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-013"
+    test_id = "LTX2-STUDIO-STANDALONE-CONNECTOR-014"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -180,7 +180,7 @@ if loaded_comfy:
             "production_sampler_and_runtime_import_without_comfyui": bool(import_report["sampler_imported"] and import_report["runtime_imported"]),
             "standalone_connector_imports_without_comfyui": bool(import_report.get("connectors_imported")),
             "connectors_source_has_no_comfy_dependencies": "comfy." not in (REPO_ROOT / "connectors.py").read_text(encoding="utf-8"),
-            "connector_test_does_not_import_ambiguous_app_package": "from app import load_settings" not in Path(__file__).read_text(encoding="utf-8"),
+            "connector_test_does_not_import_ambiguous_app_package": not any(line.strip() == "from app import load_settings" for line in Path(__file__).read_text(encoding="utf-8").splitlines()),
             "connector_implementation_has_no_comfy_dependencies": "comfy." not in (ROOT / "standalone_runtime" / "embeddings_connector.py").read_text(encoding="utf-8"),
             "no_comfy_modules_loaded_in_clean_process": not import_report["comfy_modules_loaded"],
             "comfy_root_not_added_to_production_sys_path": not import_report["comfy_root_on_sys_path"],
