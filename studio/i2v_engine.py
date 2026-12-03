@@ -242,6 +242,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
                 "noise_mask": noise_mask,
             }
             del reference_image, image_tensor, pixels, encoded_image
+            video_vae.close()
             del video_vae
             video_vae = None
             gc.collect()
