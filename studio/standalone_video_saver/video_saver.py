@@ -96,7 +96,7 @@ def save_video(
             # ComfyUI trims the audio to the exact video duration before AAC encoding.
             sample_count = math.ceil((source_rate / float(frame_rate)) * frame_count)
             audio_array = waveform[0, :, :sample_count].contiguous().numpy()
-            frame = av.AudioFrame.from_ndarray(audio_array, format="fltp", layout=audio_stream.layout.name)
+            frame = av.AudioFrame.from_ndarray(audio_array, format="fltp", layout=layout)
             frame.sample_rate = source_rate
             frame.pts = 0
             for packet in audio_stream.encode(frame):
