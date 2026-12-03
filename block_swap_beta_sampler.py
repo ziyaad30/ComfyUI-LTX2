@@ -896,8 +896,6 @@ def sample_block_swap(
     vcross=_rope(vcoords[:,0:1]/float(frame_rate),64,32,[20]); across=_rope(acoords,64,32,[20])
     del vt,at,vc,ac,vcoords,acoords
     from .studio.standalone_runtime.primitives import AudioPatchifier, SymmetricPatchifier
-    from comfy.utils import ProgressBar
-    progress=ProgressBar(int(steps)*48)
     # This sampler streams GGUF blocks directly and does not call the native
     # LTXAV transformer modules. Their forward hooks therefore never run.
     # Explicitly trim the Windows process working set as streamed mmap pages
@@ -950,7 +948,6 @@ def sample_block_swap(
                 staged_block_bytes = bw.staged_bytes
                 bw.release()
                 del bw
-                progress.update_absolute(si*48+bi+1)
                 report_progress(si, bi + 1, f"Step {si + 1}/{int(steps)} - block {bi + 1}/48")
                 if working_set_trimmer is not None and working_set_trim_interval > 0:
                     # Native transformer hooks are bypassed by this streamed sampler.
