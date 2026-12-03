@@ -84,8 +84,8 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="map" class="secondary" onclick="mapArchitecture()">Run Test 007 · Map VAE architecture</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
-<p class="note">Test 006 inspects checkpoint metadata. Test 007 maps the VAE architecture from its embedded config and tensor shapes. Neither loads weights or imports ComfyUI. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. Nothing is saved.</p>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="inspect" class="secondary" onclick="inspectCheckpoint()">Run Test 006 · Inspect VAE checkpoint</button><button id="map" class="secondary" onclick="mapArchitecture()">Run Test 007 · Map VAE architecture</button><button id="manifest" class="secondary" onclick="mapManifest()">Run Test 008 · Tensor manifest</button><button id="run" onclick="runEncode()">Run MP4 round-trip test</button></div>
+<p class="note">Test 006 inspects checkpoint metadata. Test 007 maps the VAE architecture. Test 008 inventories every tensor name, shape and dtype. These metadata-only tests do not load weights or import ComfyUI. Test 005 remains the temporary ComfyUI reference encode and MP4 round-trip. Nothing is saved.</p>
 </div>
 <div class="panel"><div class="report-head"><label>Test report</label><button class="secondary" onclick="copyReport()" type="button">▢ Copy all</button></div><pre id="result">Waiting for an image.</pre><video id="preview" controls playsinline></video><p class="note" id="copyStatus" aria-live="polite"></p></div>
 </div>
@@ -94,9 +94,9 @@ let latestReportText="";
 function displayReport(payload){
  latestReportText=JSON.stringify(payload,null,2);
  let shown=payload;
- if(payload && (payload.test_id==="LTX2-VAE-CHECKPOINT-INSPECT-006" || payload.test_id==="LTX2-VAE-ARCHITECTURE-MAP-007")){
+ if(payload && (payload.test_id==="LTX2-VAE-CHECKPOINT-INSPECT-006" || payload.test_id==="LTX2-VAE-ARCHITECTURE-MAP-007" || payload.test_id==="LTX2-VAE-TENSOR-MANIFEST-008")){
   shown={};
-  for(const key of ["test_id","result","checkpoint","tensor_count","parameter_count","dtype_counts","top_level_key_groups","latent_channels","encoder_base_channels","decoder_base_channels","patch_size","encoder_stage_count","decoder_stage_count","encoder_stages","decoder_stages","tensor_groups","distinct_shape_count","largest_shape_groups","cuda_device","cuda_total_vram_mb","elapsed_seconds","error"]){
+  for(const key of ["test_id","result","checkpoint","tensor_count","parameter_count","dtype_counts","module_type_counts","module_group_count","top_module_groups","top_level_key_groups","latent_channels","encoder_base_channels","decoder_base_channels","patch_size","encoder_stage_count","decoder_stage_count","encoder_stages","decoder_stages","tensor_groups","distinct_shape_count","largest_shape_groups","cuda_device","cuda_total_vram_mb","elapsed_seconds","error"]){
    if(payload[key]!==undefined)shown[key]=payload[key];
   }
  }else if(payload && typeof payload==="object"){
@@ -121,6 +121,16 @@ async function mapArchitecture(){
   displayReport(await response.json());
  }catch(error){displayReport({error:String(error)});}
  finally{button.disabled=false;button.textContent="Run Test 007 · Map VAE architecture";}
+}
+async function mapManifest(){
+ const button=document.getElementById("manifest");
+ button.disabled=true;button.textContent="Building tensor manifest…";
+ document.getElementById("result").textContent="Reading all tensor names, shapes and dtypes…";
+ try{
+  const response=await fetch("/api/tensor-manifest",{method:"POST"});
+  displayReport(await response.json());
+ }catch(error){displayReport({error:String(error)});}
+ finally{button.disabled=false;button.textContent="Run Test 008 · Tensor manifest";}
 }
 async function inspectCheckpoint(){
  const button=document.getElementById("inspect");
@@ -250,6 +260,21 @@ def architecture_map():
         return jsonify(report)
     except Exception as exc:
         log.exception("Standalone VAE architecture mapping failed")
+        trace_lines = traceback.format_exc().strip().splitlines()
+        return jsonify({
+            "error": f"{type(exc).__name__}: {exc}",
+            "traceback": trace_lines[-8:],
+        }), 500
+
+
+@app.post("/api/tensor-manifest")
+def tensor_manifest():
+    try:
+        from debug_vae_manifest import inspect_video_vae_manifest
+        report = inspect_video_vae_manifest(load_settings()["video_vae_path"])
+        return jsonify(report)
+    except Exception as exc:
+        log.exception("Standalone VAE tensor manifest failed")
         trace_lines = traceback.format_exc().strip().splitlines()
         return jsonify({
             "error": f"{type(exc).__name__}: {exc}",
