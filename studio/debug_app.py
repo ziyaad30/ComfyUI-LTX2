@@ -317,6 +317,14 @@ def standalone_roundtrip():
                     "standalone_latent_shape": list(latent_cpu.shape),
                     "reference_decoded_shape": list(ref_decoded.shape),
                     "standalone_decoded_shape": list(decoded_cpu.shape)})
+        parity_pass = False
+        if comparison.get("reference_available_for_same_input") and "latent_mean_abs_difference" in comparison:
+            parity_pass = (
+                comparison["latent_mean_abs_difference"] <= 1e-4
+                and comparison["latent_max_abs_difference"] <= 1e-3
+                and comparison["decoded_mean_abs_difference"] <= 1e-4
+                and comparison["decoded_max_abs_difference"] <= 1e-3
+            )
         preview_array = decoded_cpu[0, 0, ..., :3].clamp(0, 1).mul(255).round().to(dtype=torch.uint8).numpy()
         preview_buffer = io.BytesIO()
         Image.fromarray(preview_array, mode="RGB").save(preview_buffer, format="PNG")
@@ -325,8 +333,9 @@ def standalone_roundtrip():
         _PREVIEWS[preview_id] = preview_buffer.getvalue()
         return jsonify({
             "test_id": "LTX2-VAE-STANDALONE-ENCODE-DECODE-002",
-            "result": "PASS",
+            "result": "PASS" if parity_pass else "FAIL",
             "backend": "Studio standalone VideoVAE runtime",
+            "compute_dtype": str(vae.dtype),
             "checkpoint": str(checkpoint),
             "source_image_size": source_size,
             "preprocessed_size": [target_width, target_height],
