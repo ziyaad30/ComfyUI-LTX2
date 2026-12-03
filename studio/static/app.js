@@ -109,11 +109,13 @@ async function startGeneration() {
       addLog(event.error, "error");
       events.close();
       byId("generate").disabled = false;
+      byId("cancel").disabled = true;
     }
   };
   events.onerror = () => {
     events.close();
     byId("generate").disabled = false;
+    byId("cancel").disabled = true;
   };
 }
 
