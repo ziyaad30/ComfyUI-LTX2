@@ -80,8 +80,8 @@ a{color:#9fc5ff}
 <div><label for="width">Target width</label><input id="width" type="number" min="64" step="32" value="768"></div>
 <div><label for="height">Target height</label><input id="height" type="number" min="64" step="32" value="512"></div>
 </div>
-<button id="run" onclick="runEncode()">Run reference encode</button>
-<p class="note">First milestone: capture the exact ComfyUI reference latent shape, dtype, scaling metadata and timing. The independent encoder comes after this baseline is verified.</p>
+<button id="run" onclick="runEncode()">Run encode + decode test</button>
+<p class="note">Test 002: encode the image, then decode that latent back to video frames. Everything stays in memory; nothing is saved.</p>
 </div>
 <div class="panel"><label>Encoding report</label><pre id="result">Waiting for an image.</pre></div>
 </div>
