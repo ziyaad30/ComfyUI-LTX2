@@ -69,7 +69,7 @@ EXPECTED_DECODER = [
         "res_x",
         {
             "num_layers": 5,
-            "inject_noise": false
+            "inject_noise": False
         }
     ],
     [
@@ -83,7 +83,7 @@ EXPECTED_DECODER = [
         "res_x",
         {
             "num_layers": 5,
-            "inject_noise": false
+            "inject_noise": False
         }
     ],
     [
@@ -97,7 +97,7 @@ EXPECTED_DECODER = [
         "res_x",
         {
             "num_layers": 5,
-            "inject_noise": false
+            "inject_noise": False
         }
     ],
     [
@@ -111,7 +111,7 @@ EXPECTED_DECODER = [
         "res_x",
         {
             "num_layers": 5,
-            "inject_noise": false
+            "inject_noise": False
         }
     ]
 ]
