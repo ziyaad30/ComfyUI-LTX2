@@ -27,6 +27,7 @@ class LTX2StudioI2VEngine(LTX2StudioEngine):
         import numpy as np
         import torch
         import comfy.model_management
+        import comfy.utils
         from PIL import Image
 
         gguf_handle = None
