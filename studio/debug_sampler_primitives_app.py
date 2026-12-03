@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import gc
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+
+from flask import Flask, jsonify, render_template_string
+
+ROOT = Path(__file__).resolve().parent
+REPO_ROOT = ROOT.parent
+DEFAULT_COMFY_ROOT = r"C:\Users\User\PycharmProjects\pythonProject"
+app = Flask(__name__)
+logging.basicConfig(level=logging.INFO, format="[LTX2-SAMPLER-PRIMITIVES] %(levelname)s: %(message)s")
+log = logging.getLogger("LTX2SamplerPrimitives")
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LTX-2 Sampler Primitive Integration</title><style>
+:root{color-scheme:dark;font-family:Segoe UI,Arial;background:#101319;color:#e8edf5}
+body{margin:0;padding:30px 18px}.wrap{max-width:780px;margin:auto}h1{font-size:24px}
+.panel{background:#191f29;border:1px solid #303a49;border-radius:12px;padding:20px;margin:16px 0}
+p{color:#9ba8b8;line-height:1.5}button{background:#d8e5f6;color:#17202c;border:0;border-radius:8px;padding:12px 18px;font-weight:700;cursor:pointer}
+button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:16px;border-radius:8px;min-height:80px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
+</style></head><body><main class="wrap"><h1>LTX-2 AV Sampler · Standalone Primitive Integration</h1>
+<p>Port 5559. Executes the sampler's actual patchify and mask helpers on CUDA tensors and compares them with installed ComfyUI references. Also verifies timestep embedding imports. No model loading, generation, or disk writes.</p>
+<section class="panel"><button id="run" onclick="runTest()">Test 001 · Sampler primitive parity</button>
+<p class="note">CUDA required. Uses deterministic tensors and validates production sampler source imports.</p></section>
+<section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
+</main><script>
+let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running sampler parity…";r.textContent="Loading sampler helpers and CUDA reference tensors…";
+try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 001 · Sampler primitive parity";}}
+async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
+</script></body></html>"""
+
+
+def _load_sampler():
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    package_name = "_ltx2_studio_core"
+    if package_name not in sys.modules:
+        package = ModuleType(package_name)
+        package.__path__ = [str(REPO_ROOT)]
+        package.__package__ = package_name
+        sys.modules[package_name] = package
+    import importlib
+    return importlib.import_module(f"{package_name}.block_swap_beta_sampler")
+
+
+def _configure_comfy():
+    import os
+    root = Path(os.environ.get("LTX2_COMFY_ROOT", DEFAULT_COMFY_ROOT)).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"ComfyUI root not found: {root}")
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    return root
+
+
+@app.get("/")
+def index():
+    return render_template_string(PAGE)
+
+
+@app.get("/api/health")
+def health():
+    return jsonify({"app": "LTX-2 sampler standalone primitive integration test", "port": 5559,
+                    "cuda_required": True, "disk_writes": False})
+
+
+@app.post("/api/test")
+def run_test():
+    import torch
+    from comfy.ldm.lightricks.symmetric_patchifier import AudioPatchifier as ComfyAudioPatchifier
+    from comfy.ldm.lightricks.symmetric_patchifier import SymmetricPatchifier as ComfyVideoPatchifier
+    from comfy.ldm.lightricks.symmetric_patchifier import latent_to_pixel_coords as comfy_pixel_coords
+    from comfy.ldm.lightricks.model import get_timestep_embedding as comfy_timestep_embedding
+    from comfy.utils import reshape_mask as comfy_reshape_mask
+    from standalone_runtime.primitives import get_timestep_embedding as standalone_timestep_embedding
+
+    test_id = "LTX2-SAMPLER-STANDALONE-PRIMITIVES-001"
+    started = time.perf_counter()
+    if not torch.cuda.is_available():
+        return jsonify({"test_id": test_id, "result": "FAIL",
+                        "error": "CUDA is unavailable; CPU fallback is disabled."}), 500
+    try:
+        comfy_root = _configure_comfy()
+        sampler = _load_sampler()
+        source = (REPO_ROOT / "block_swap_beta_sampler.py").read_text(encoding="utf-8")
+        checks = {
+            "sampler_uses_standalone_patchifiers": "from .studio.standalone_runtime.primitives import AudioPatchifier, SymmetricPatchifier, latent_to_pixel_coords" in source,
+            "sampler_uses_standalone_mask_reshape": "from .studio.standalone_runtime.primitives import reshape_mask" in source,
+            "sampler_uses_standalone_timestep_embedding": source.count("from .studio.standalone_runtime.primitives import get_timestep_embedding") >= 2,
+            "sampler_no_longer_imports_comfy_patchifiers": "comfy.ldm.lightricks.symmetric_patchifier" not in source,
+            "sampler_no_longer_imports_comfy_reshape_mask": "from comfy.utils import reshape_mask" not in source,
+            "sampler_no_longer_imports_comfy_timestep_embedding": "from comfy.ldm.lightricks.model import get_timestep_embedding" not in source,
+        }
+        device = "cuda"
+        gen = torch.Generator(device=device).manual_seed(5501)
+        video = torch.randn((1, 128, 2, 16, 24), generator=gen, device=device)
+        audio = torch.randn((1, 8, 32, 16), generator=gen, device=device)
+        actual_v, actual_a, actual_vc, actual_ac = sampler._patchify(video, audio, causal=True)
+        ref_v, ref_vc = ComfyVideoPatchifier(1, start_end=True).patchify(video)
+        ref_vc = comfy_pixel_coords(ref_vc, (8, 32, 32), causal_fix=True)
+        ref_a, ref_ac = ComfyAudioPatchifier(1, start_end=True).patchify(audio)
+
+        samples = torch.randn((1, 128, 7, 16, 24), generator=gen, device=device)
+        raw_mask = torch.rand((1, 1, 7, 16, 24), generator=gen, device=device)
+        actual_mask = sampler._prepare_video_mask({"noise_mask": raw_mask}, samples)
+        expected_mask = comfy_reshape_mask(raw_mask, samples.shape).to(device="cuda", dtype=torch.float32)
+
+        times = torch.tensor([0.0, 0.125, 0.5, 1.0], device=device)
+        actual_embedding = standalone_timestep_embedding(times, 256, flip_sin_to_cos=True,
+                                                          downscale_freq_shift=0.0, scale=1.0)
+        expected_embedding = comfy_timestep_embedding(times, 256, flip_sin_to_cos=True,
+                                                       downscale_freq_shift=0.0, scale=1.0)
+        torch.cuda.synchronize()
+        diffs = {
+            "video_patchify": float((actual_v.float() - ref_v.float()).abs().max().item()),
+            "video_coordinates": float((actual_vc.float() - ref_vc.float()).abs().max().item()),
+            "audio_patchify": float((actual_a.float() - ref_a.float()).abs().max().item()),
+            "audio_coordinates": float((actual_ac.float() - ref_ac.float()).abs().max().item()),
+            "mask_reshape": float((actual_mask.float() - expected_mask.float()).abs().max().item()),
+            "timestep_embedding": float((actual_embedding.float() - expected_embedding.float()).abs().max().item()),
+        }
+        tolerance = 1e-6
+        checks.update({f"{name}_within_tolerance": value <= tolerance for name, value in diffs.items()})
+        if not all(checks.values()):
+            raise RuntimeError(f"Sampler primitive parity failed: checks={checks}, differences={diffs}")
+        return jsonify({
+            "test_id": test_id,
+            "result": "PASS",
+            "backend": "Actual block_swap_beta_sampler helpers vs installed ComfyUI references",
+            "comfyui_root": str(comfy_root),
+            "device": torch.cuda.get_device_name(0),
+            "numerical_tolerance": tolerance,
+            "max_abs_differences": diffs,
+            "checks": checks,
+            "disk_writes": False,
+            "production_files_modified": False,
+            "cuda_allocated_mb": round(torch.cuda.memory_allocated() / 1024**2, 1),
+            "cuda_peak_allocated_mb": round(torch.cuda.max_memory_allocated() / 1024**2, 1),
+            "total_seconds": round(time.perf_counter() - started, 3),
+        })
+    except Exception as exc:
+        log.exception("Sampler primitive test failed")
+        return jsonify({"test_id": test_id, "result": "FAIL",
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "disk_writes": False, "production_files_modified": False,
+                        "total_seconds": round(time.perf_counter() - started, 3)}), 500
+    finally:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5559, debug=False, threaded=False)
