@@ -828,14 +828,46 @@ def _sigma_schedule(steps):
     vals[0]=base[0]; vals[-1]=base[-1]
     return tuple(vals)
 
+class LTX2GenerationCancelled(Exception):
+    """Raised when a Studio generation is cooperatively interrupted."""
+
+
 @torch.inference_mode()
-def sample_block_swap(native_model,positive,video_template,audio_template,steps,frame_rate,seed,causal_temporal_positioning=False,working_set_trim_interval=15):
+def sample_block_swap(
+    native_model,
+    positive,
+    video_template,
+    audio_template,
+    steps,
+    frame_rate,
+    seed,
+    causal_temporal_positioning=False,
+    working_set_trim_interval=15,
+    cancel_event=None,
+    progress_callback=None,
+):
     if not isinstance(native_model,LTX2NativeRuntime): raise TypeError("Expected native GGUF runtime")
     if not torch.cuda.is_available(): raise RuntimeError("CUDA required; CPU fallback disabled")
     if not isinstance(positive,(list,tuple)) or len(positive)!=1: raise ValueError("Expected one positive CONDITIONING entry")
     context=positive[0][0]; metadata=positive[0][1] if len(positive[0])>1 else {}; mask=metadata.get("attention_mask")
     if not isinstance(context,torch.Tensor) or context.ndim!=3 or context.shape[-1]!=7680: raise ValueError("Expected AV context [B,T,7680]")
     if not isinstance(mask,torch.Tensor) or mask.dtype!=torch.bool or tuple(mask.shape)!=tuple(context.shape[:2]): raise ValueError("Expected boolean attention_mask [B,T]")
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise LTX2GenerationCancelled("Generation interrupted by user")
+
+    def report_progress(step_index, block_index, label):
+        if progress_callback is None:
+            return
+        progress_callback({
+            "percent": ((step_index * 48 + block_index) / (int(steps) * 48)) * 100.0,
+            "step": f"{step_index + 1}/{int(steps)}",
+            "block": f"{block_index}/48",
+            "label": label,
+            "elapsed": f"{time.perf_counter() - started:.1f}s",
+        })
+
+    check_cancelled()
     started=time.perf_counter()
     video,audio=_make_noise(video_template,audio_template,seed)
     video_mask = _prepare_video_mask(video_template, video_template["samples"])
@@ -852,6 +884,7 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
     vt=vt.to(device="cuda",dtype=torch.float32).contiguous(); at=at.to(device="cuda",dtype=torch.float32).contiguous()
     vcoords=vcoords.to(device="cuda",dtype=torch.float32); acoords=acoords.to(device="cuda",dtype=torch.float32)
     nv,na=vt.shape[1],at.shape[1]
+    check_cancelled()
     setup=GGUFBlockWeights(handle,0)
     video_hidden=setup.global_linear("patchify_proj.weight",vt,128,VIDEO_DIM)
     audio_hidden=setup.global_linear("audio_patchify_proj.weight",at,128,AUDIO_DIM)
@@ -881,6 +914,8 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
     staging_pool = ReusableBlockStagingPool()
     try:
         for si,(sigma,sigma_next) in enumerate(zip(sigmas[:-1],sigmas[1:])):
+            check_cancelled()
+            report_progress(si, 0, f"Preparing step {si + 1}/{int(steps)}")
             step_started = time.perf_counter()
             model_vs = vs
             video_timestep_values = None
@@ -909,12 +944,14 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
             block_group_times = []
             block_group_started = time.perf_counter()
             for bi in range(48):
+                check_cancelled()
                 bw=BlockSwapGGUFBlockWeights(handle,bi,staging_pool)
                 vo,ao=bw.forward(vo,ao,vctx,actx,mask,vpe,ape,vcross,across,modulation=modulation)
                 staged_block_bytes = bw.staged_bytes
                 bw.release()
                 del bw
                 progress.update_absolute(si*48+bi+1)
+                report_progress(si, bi + 1, f"Step {si + 1}/{int(steps)} - block {bi + 1}/48")
                 if working_set_trimmer is not None and working_set_trim_interval > 0:
                     # Native transformer hooks are bypassed by this streamed sampler.
                     working_set_trimmer(None, None, None)
@@ -923,6 +960,7 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
                     block_group_times.append(time.perf_counter() - block_group_started)
                     block_group_started = time.perf_counter()
                     torch.cuda.empty_cache()
+            check_cancelled()
             final=GGUFBlockWeights(handle,47)
             vtok=_final_stream(final,vo,"adaln_single","scale_shift_table","proj_out.weight",VIDEO_DIM,sigma)
             atok=_final_stream(final,ao,"audio_adaln_single","audio_scale_shift_table","audio_proj_out.weight",AUDIO_DIM,sigma)
@@ -942,6 +980,7 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
             if not torch.isfinite(next_v).all() or not torch.isfinite(next_a).all():
                 raise RuntimeError("Euler update produced NaN/Inf")
             vs,as_=next_v,next_a
+            report_progress(si, 48, f"Completed step {si + 1}/{int(steps)}")
             del modulation,vo,ao,final,vtok,atok,vv,av
             if si+1<len(sigmas)-1:
                 if video_mask is None:
@@ -971,7 +1010,9 @@ def sample_block_swap(native_model,positive,video_template,audio_template,steps,
     finally:
         del setup
         staging_pool.release()
-        gc.collect(); torch.cuda.empty_cache()
+        gc.collect()
+        torch.cuda.empty_cache()
+    check_cancelled()
     elapsed=time.perf_counter()-started
     trim_count = 0 if working_set_trimmer is None or working_set_trim_interval == 0 else working_set_trimmer.trim_count
     log.info("[LTX-2 NATIVE BLOCK-SWAP-01] %d steps | 48 blocks/step | seed=%d | fps=%.2f | causal=%s | I2V=%s | elapsed=%.1fs | Windows mmap trim interval=%d blocks | trims=%d | reusable CUDA staging slots=%d | pool=%.1f MiB | Beta-identical AV math", int(steps), int(seed), float(frame_rate), bool(causal_temporal_positioning), video_mask is not None, elapsed, working_set_trim_interval, trim_count, staging_pool.allocations, staging_pool.reserved_bytes / (1024 ** 2))
