@@ -562,7 +562,7 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
 
     def __init__(self, reader, block_index):
         super().__init__(reader, block_index)
-        from .quant_linear import FORMATS, LTX2DenseLinear, LTX2PackedKQuantLinear
+        from .quant_linear import LTX2DenseLinear, LTX2PackedKQuantLinear
         self._staged_linears = {}
         self._staged_vectors = {}
         self._staged_tables = {}
@@ -656,7 +656,7 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
         if kind in (11, 13):
             result = layer(x.reshape(-1, in_features).contiguous(), bias=bias)
         else:
-            result = layer(x.reshape(-1, in_features).contiguous())
+            result = layer(x.reshape(-1, in_features).contiguous()).float()
         return result.reshape(*x.shape[:-1], out_features)
 
     def vector(self, suffix, width):
