@@ -33,7 +33,7 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running sampler parity…";r.textContent="Loading sampler helpers and CUDA reference tensors…";
 try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
-catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 001 · Sampler primitive parity";}}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 004 · Final ComfyUI dependency audit";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -75,7 +75,7 @@ def health():
 @app.post("/api/test")
 def run_test():
     import torch
-    test_id = "LTX2-SAMPLER-STANDALONE-ROPE-003"
+    test_id = "LTX2-STUDIO-COMFY-DEPENDENCY-AUDIT-004"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -103,6 +103,7 @@ def run_test():
         sampler = _load_sampler()
         source = (REPO_ROOT / "block_swap_beta_sampler.py").read_text(encoding="utf-8")
         engine_source = (ROOT / "engine.py").read_text(encoding="utf-8")
+        i2v_source = (ROOT / "i2v_engine.py").read_text(encoding="utf-8")
         checks = {
             "sampler_uses_standalone_patchifiers": "from .studio.standalone_runtime.primitives import AudioPatchifier, SymmetricPatchifier, latent_to_pixel_coords" in source,
             "sampler_uses_standalone_mask_reshape": "from .studio.standalone_runtime.primitives import reshape_mask" in source,
@@ -118,6 +119,13 @@ def run_test():
             "engine_no_longer_imports_unused_comfy_sd": "import comfy.sd" not in engine_source,
             "engine_no_longer_imports_unused_comfy_utils": "import comfy.utils" not in engine_source,
             "engine_keeps_model_management_for_final_stage": "import comfy.model_management" in engine_source,
+            "engine_comfy_dependencies_are_model_management_only": all(("comfy.model_management" in line) or ("comfy." not in line) for line in engine_source.splitlines()),
+            "i2v_comfy_dependencies_are_model_management_only": all(("comfy.model_management" in line) or ("comfy." not in line) for line in i2v_source.splitlines()),
+            "i2v_uses_standalone_resize": "from standalone_runtime.primitives import common_upscale" in i2v_source and "comfy.utils" not in i2v_source,
+            "i2v_uses_standalone_video_vae": "from standalone_video_vae.runtime import StandaloneVideoVAE" in i2v_source,
+            "engine_uses_standalone_audio_vae": "studio.standalone_audio_vae.runtime" in engine_source,
+            "engine_uses_standalone_video_vae": "studio.standalone_video_vae.runtime" in engine_source,
+            "engine_uses_standalone_video_saver": "studio.standalone_video_saver" in engine_source,
         }
         device = "cuda"
         gen = torch.Generator(device=device).manual_seed(5501)
