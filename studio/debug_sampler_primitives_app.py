@@ -78,7 +78,7 @@ def health():
 def run_test():
     import ast
     import torch
-    test_id = "LTX2-STUDIO-COMFY-INDEPENDENCE-007"
+    test_id = "LTX2-STUDIO-COMFY-INDEPENDENCE-008"
     started = time.perf_counter()
     if not torch.cuda.is_available():
         return jsonify({"test_id": test_id, "result": "FAIL",
@@ -209,6 +209,7 @@ if loaded_comfy:
             "engine_uses_standalone_video_saver": "studio.standalone_video_saver" in engine_source,
             "engine_uses_standalone_runtime_cleanup": "collect_runtime_garbage()" in engine_source,
             "i2v_uses_standalone_runtime_cleanup": "collect_runtime_garbage()" in i2v_source,
+            "i2v_closes_temporary_audio_vae": "audio_vae.close()\n            del audio_vae" in i2v_source,
             "engines_use_standalone_intermediate_device": "intermediate_device()" in engine_source and "intermediate_device()" in i2v_source,
         }
         device = "cuda"
