@@ -400,6 +400,7 @@ class LTX2StudioEngine:
             del audio_decoded, audio_waveform, audio_vae
             audio_vae = None
             gc.collect()
+            comfy.model_management.unload_all_models()
             comfy.model_management.soft_empty_cache()
             torch.cuda.empty_cache()
 
@@ -415,6 +416,7 @@ class LTX2StudioEngine:
             del video_images, video_vae
             video_vae = None
             gc.collect()
+            comfy.model_management.unload_all_models()
             comfy.model_management.soft_empty_cache()
             torch.cuda.empty_cache()
 
@@ -450,5 +452,9 @@ class LTX2StudioEngine:
             del gemma_handle, audio_vae, video_vae
             del video_latent, audio_latent, sampled_video, sampled_audio, gguf_handle
             gc.collect()
+            try:
+                comfy.model_management.unload_all_models()
+            except Exception:
+                pass
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
