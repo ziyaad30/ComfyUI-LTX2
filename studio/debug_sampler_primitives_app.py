@@ -27,13 +27,13 @@ button:disabled{opacity:.55}pre{white-space:pre-wrap;overflow-wrap:anywhere;back
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}.note{font-size:12px;color:#9ba8b8}
 </style></head><body><main class="wrap"><h1>LTX-2 AV Sampler · Standalone Primitive Integration</h1>
 <p>Port 5555. Executes the sampler's actual patchify and mask helpers on CUDA tensors and compares them with installed ComfyUI references. Also verifies timestep embedding imports. No model loading, generation, or disk writes.</p>
-<section class="panel"><button id="run" onclick="runTest()">Test 003 · Sampler + engine dependency audit</button>
+<section class="panel"><button id="run" onclick="runTest()">Test 006 · Full Studio ComfyUI independence</button>
 <p class="note">CUDA required. Uses deterministic tensors and validates production sampler source imports.</p></section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";async function runTest(){const b=document.getElementById("run"),r=document.getElementById("report");b.disabled=true;b.textContent="Running sampler parity…";r.textContent="Loading sampler helpers and CUDA reference tensors…";
 try{const x=await fetch("/api/test",{method:"POST"});const j=await x.json();fullReport=JSON.stringify(j,null,2);r.textContent=fullReport;}
-catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 004 · Final ComfyUI dependency audit";}}
+catch(e){fullReport=String(e);r.textContent=fullReport;}finally{b.disabled=false;b.textContent="Test 006 · Full Studio ComfyUI independence";}}
 async function copyAll(){try{await navigator.clipboard.writeText(fullReport||document.getElementById("report").textContent);document.getElementById("status").textContent="Copied.";}catch(e){document.getElementById("status").textContent="Clipboard unavailable.";}}
 </script></body></html>"""
 
@@ -139,6 +139,9 @@ def run_test():
             "i2v_has_no_comfy_imports": "comfy." not in i2v_source,
             "i2v_uses_standalone_resize": "from standalone_runtime.primitives import common_upscale" in i2v_source and "comfy.utils" not in i2v_source,
             "i2v_uses_standalone_video_vae": "from standalone_video_vae.runtime import StandaloneVideoVAE" in i2v_source,
+            "app_has_no_comfy_root_setting": "comfyui_root" not in (ROOT / "app.py").read_text(encoding="utf-8"),
+            "settings_ui_has_no_comfy_root_field": "comfyui_root" not in (ROOT / "templates" / "index.html").read_text(encoding="utf-8"),
+            "settings_client_has_no_comfy_root_field": "comfyui_root" not in (ROOT / "static" / "app.js").read_text(encoding="utf-8"),
             "engine_uses_standalone_audio_vae": "studio.standalone_audio_vae.runtime" in engine_source,
             "engine_uses_standalone_video_vae": "studio.standalone_video_vae.runtime" in engine_source,
             "engine_uses_standalone_video_saver": "studio.standalone_video_saver" in engine_source,
