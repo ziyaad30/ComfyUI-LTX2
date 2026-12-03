@@ -145,7 +145,7 @@ def audit_video_vae_config(checkpoint_path: str) -> dict:
         "norm_layer": "pixel_norm",
         "latent_log_var": "uniform",
         "causal_decoder": False,
-        "timestep_conditioning": True,
+        "timestep_conditioning": False,
         "encoder_blocks": EXPECTED_ENCODER,
         "decoder_blocks": EXPECTED_DECODER,
     }
