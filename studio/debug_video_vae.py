@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import gc
-import json
+import io
 import sys
 import time
-import uuid
 from pathlib import Path
 
 
@@ -12,11 +11,10 @@ TEST_ID = "VIDEO-VAE-REF-001"
 
 
 def encode_reference_image(
-    image_path: Path,
+    image_bytes: bytes,
     width: int,
     height: int,
     settings: dict,
-    output_dir: Path,
 ) -> dict:
     """Capture a measured ComfyUI reference encode before replacing its VAE path.
 
@@ -38,7 +36,7 @@ def encode_reference_image(
     import comfy.sd
     import comfy.utils
 
-    vae = state_dict = encoded = latent_cpu = latent_float = None
+    vae = state_dict = encoded = latent_float = None
     pixels = image_tensor = rgb = None
     try:
         vae_path = Path(settings["video_vae_path"]).expanduser()
@@ -47,7 +45,7 @@ def encode_reference_image(
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is required; CPU fallback is disabled.")
 
-        with Image.open(image_path) as source:
+        with Image.open(io.BytesIO(image_bytes)) as source:
             source_size = list(source.size)
             rgb = np.asarray(source.convert("RGB")).copy()
 
@@ -99,12 +97,7 @@ def encode_reference_image(
         if encoded.ndim != 5 or encoded.shape[1] != 128:
             raise RuntimeError(f"Unexpected encoded latent shape: {tuple(encoded.shape)}")
 
-        latent_cpu = encoded.detach().to(device="cpu").contiguous()
-        latent_name = f"video_vae_reference_{uuid.uuid4().hex[:10]}.pt"
-        latent_path = output_dir / latent_name
-        torch.save(latent_cpu, latent_path)
-
-        latent_float = latent_cpu.float()
+        latent_float = encoded.detach().float()
         cuda_after = torch.cuda.memory_allocated(0)
         report = {
             "test_id": TEST_ID,
@@ -113,9 +106,9 @@ def encode_reference_image(
             "source_image_size": source_size,
             "requested_output_size": [width, height],
             "encoded_pixel_size": [target_width, target_height],
-            "latent_shape": list(latent_cpu.shape),
-            "latent_dtype": str(latent_cpu.dtype),
-            "latent_device_saved": "cpu",
+            "latent_shape": list(encoded.shape),
+            "latent_dtype": str(encoded.dtype),
+            "latent_device": str(encoded.device),
             "latent_min": round(float(latent_float.min()), 7),
             "latent_max": round(float(latent_float.max()), 7),
             "latent_mean": round(float(latent_float.mean()), 7),
@@ -131,15 +124,10 @@ def encode_reference_image(
             "cuda_allocated_before_mb": round(cuda_before / 1048576, 1),
             "cuda_allocated_after_mb": round(cuda_after / 1048576, 1),
             "checkpoint": str(vae_path),
-            "latent_filename": latent_name,
         }
-        (output_dir / f"{latent_path.stem}.json").write_text(
-            json.dumps(report, indent=2),
-            encoding="utf-8",
-        )
         return report
     finally:
-        vae = state_dict = encoded = latent_cpu = latent_float = None
+        vae = state_dict = encoded = latent_float = None
         pixels = image_tensor = rgb = None
         gc.collect()
         try:
