@@ -246,6 +246,11 @@ class LTX23BetaEngine:
                 gguf_handle,
                 "Studio beta runtime · LTX-2.3 V2 conditioning · gated AV block-swap sampler",
             )
+            schema = sampler_module.validate_checkpoint_schema(gguf_handle)
+            self._report(
+                progress, started, 1.5,
+                f"Validated LTX-2.3 transformer blocks {schema['blocks_ok']}/48",
+            )
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 2, "Capturing Gemma 49-layer V2 features")
