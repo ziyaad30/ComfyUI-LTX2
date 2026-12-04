@@ -421,54 +421,81 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
             dtype=torch.float16,
             device=torch.device("meta"),
         )
-        runtime_state = {key: [int(v) for v in tensor.shape] for key, tensor in module.state_dict().items()}
+        # Diagnostic-only gated-attention layer, matching ComfyUI's documented
+        # Linear(query_dim, heads, bias=True) state schema.
+        for block in module.transformer_1d_blocks:
+            block.attn1.to_gate_logits = torch.nn.Linear(
+                cfg["width"], cfg["heads"], bias=True,
+                dtype=torch.float16, device=torch.device("meta"),
+            )
+
+        runtime_state = {
+            key: [int(v) for v in tensor.shape]
+            for key, tensor in module.state_dict().items()
+        }
         del module
 
-        runtime_block = {
-            key[len("transformer_1d_blocks.0."):]: shape
-            for key, shape in runtime_state.items()
-            if key.startswith("transformer_1d_blocks.0.")
-        }
-        gguf_block = {}
-        marker = prefix + ".transformer_1d_blocks.0."
-        for name, tensor in tensor_map.items():
-            if name.startswith(marker):
-                gguf_block[name[len(marker):]] = [int(v) for v in tensor.shape]
+        block_reports = []
+        all_block_ok = True
+        for block_index in range(8):
+            runtime_block = {
+                key[len(f"transformer_1d_blocks.{block_index}."):]: shape
+                for key, shape in runtime_state.items()
+                if key.startswith(f"transformer_1d_blocks.{block_index}.")
+            }
+            gguf_block = {}
+            marker = f"{prefix}.transformer_1d_blocks.{block_index}."
+            for name, tensor in tensor_map.items():
+                if name.startswith(marker):
+                    gguf_block[name[len(marker):]] = [int(v) for v in tensor.shape]
+
+            missing_runtime = sorted(set(gguf_block) - set(runtime_block))
+            runtime_only = sorted(set(runtime_block) - set(gguf_block))
+            shape_mismatches = []
+            for key in sorted(set(gguf_block) & set(runtime_block)):
+                expected = list(reversed(runtime_block[key])) if len(runtime_block[key]) == 2 else runtime_block[key]
+                if gguf_block[key] != expected:
+                    shape_mismatches.append({
+                        "key": key,
+                        "gguf_shape": gguf_block[key],
+                        "runtime_expected_gguf_shape": expected,
+                    })
+            block_ok = (
+                len(runtime_block) == 16
+                and len(gguf_block) == 16
+                and not missing_runtime
+                and not runtime_only
+                and not shape_mismatches
+            )
+            all_block_ok = all_block_ok and block_ok
+            if not block_ok and len(block_reports) < 2:
+                block_reports.append({
+                    "block": block_index,
+                    "missing_runtime_keys": missing_runtime[:4],
+                    "runtime_only_keys": runtime_only[:4],
+                    "shape_mismatches": shape_mismatches[:3],
+                })
 
         runtime_register = runtime_state.get("learnable_registers")
         gguf_register = tensor_map.get(prefix + ".learnable_registers")
         register_expected = list(reversed(runtime_register)) if runtime_register else None
         register_actual = [int(v) for v in gguf_register.shape] if gguf_register is not None else None
-
-        missing_runtime = sorted(set(gguf_block) - set(runtime_block))
-        runtime_only = sorted(set(runtime_block) - set(gguf_block))
-        shape_mismatches = []
-        for key in sorted(set(gguf_block) & set(runtime_block)):
-            expected = list(reversed(runtime_block[key])) if len(runtime_block[key]) == 2 else runtime_block[key]
-            if gguf_block[key] != expected:
-                shape_mismatches.append({
-                    "key": key,
-                    "gguf_shape": gguf_block[key],
-                    "runtime_expected_gguf_shape": expected,
-                })
-
         register_ok = register_actual == register_expected
-        compatible = (
-            len(runtime_block) == 14
-            and not missing_runtime
-            and not runtime_only
-            and not shape_mismatches
-            and register_ok
-        )
+        compatible = all_block_ok and register_ok
+
         results[modality] = {
             "target": {"layers": 8, "heads": cfg["heads"], "head_dim": cfg["head_dim"], "width": cfg["width"]},
-            "runtime_block_tensor_count": len(runtime_block),
-            "gguf_block_tensor_count": len(gguf_block),
-            "missing_runtime_keys": missing_runtime[:6],
-            "runtime_only_keys": runtime_only[:4],
-            "shape_mismatch_count": len(shape_mismatches),
-            **({"shape_mismatches": shape_mismatches[:3]} if shape_mismatches else {}),
+            "blocks_checked": 8,
+            "blocks_ok": 8 if all_block_ok else sum(
+                1 for i in range(8)
+                if (lambda idx: (
+                    f"{prefix}.transformer_1d_blocks.{idx}.attn1.to_gate_logits.weight" in tensor_map
+                    and f"{prefix}.transformer_1d_blocks.{idx}.attn1.to_gate_logits.bias" in tensor_map
+                ))(i)
+            ),
+            "block_schema_ok": all_block_ok,
             "register_shape_ok": register_ok,
+            **({"mismatch_examples": block_reports} if block_reports else {}),
             "compatible": compatible,
         }
         all_compatible = all_compatible and compatible
@@ -477,7 +504,7 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
         "tensor_count": len(reader.tensors),
         "runtime_architecture_compatible": all_compatible,
         "modalities": results,
-        "memory_mode": "PyTorch meta device; no parameter storage allocated",
+        "memory_mode": "PyTorch meta device; diagnostic gated layer only; no parameter storage allocated",
     }
 
 
