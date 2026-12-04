@@ -279,7 +279,7 @@ class LTX23BetaEngine:
         package = self._core("studio.gemma_cache_runtime.gguf_mmap_v23")
         runtime_module = self._core("studio.standalone_runtime.runtime_model")
         conditioning_module = self._core("studio.gemma_cache_runtime.conditioning_v23")
-        sampler_module = self._core("beta_sampler_v23")
+        sampler_module = self._core("gemma_cache_sampler_v23")
 
         cancelled_error = sampler_module.LTX2GenerationCancelled
 
