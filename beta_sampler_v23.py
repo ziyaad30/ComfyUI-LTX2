@@ -1087,12 +1087,11 @@ def sample_block_swap(
             model_vs = vs
             video_timestep_values = None
             if video_mask is not None:
+                # Match the proven LTX-2 I2V path: preserved reference tokens
+                # stay clean and are assigned timestep zero by the denoise mask.
+                # Do not noise these tokens while their model timestep is zero.
                 preserve = 1.0 - video_mask
-                reference_noisy = (
-                    image_latent.float() * (1.0 - float(sigma))
-                    + video_noise.float() * float(sigma)
-                )
-                model_vs = vs.float() * video_mask + reference_noisy * preserve
+                model_vs = vs.float() * video_mask + image_latent.float() * preserve
                 model_vt, _, _, _ = _patchify(model_vs, as_, causal_temporal_positioning)
                 video_hidden = setup.global_linear(
                     "patchify_proj.weight",
