@@ -503,8 +503,6 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
         import torch
         from gguf import GGUFReader
         import importlib.util
-        import ctypes
-        from llama_cpp import Llama, llama_cpp as binding
     except ImportError as exc:
         raise RuntimeError(f"Required diagnostic dependency is unavailable: {exc.name}") from exc
 
@@ -1588,6 +1586,8 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gem
         from safetensors import safe_open
         from gguf import GGUFReader, dequantize
         import importlib.util
+        import ctypes
+        from llama_cpp import Llama, llama_cpp as binding
     except ImportError as exc:
         raise RuntimeError(f"Required beta pipeline dependency is unavailable: {exc.name}") from exc
 
@@ -1618,33 +1618,36 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gem
         del hidden_layers, variance
         feature_source = "synthetic"
     else:
-        if not hasattr(binding, "llama_get_gemma3_layer_outputs"):
-            raise RuntimeError("Installed llama_cpp is missing llama_get_gemma3_layer_outputs")
-        if not gemma_path.is_file():
-            raise FileNotFoundError(f"Gemma GGUF not found: {gemma_path}")
-        llm = Llama(model_path=str(gemma_path), n_gpu_layers=15, n_ctx=256, n_batch=64, logits_all=True, use_mmap=True, verbose=False)
-        prompt_tokens = llm.tokenize(b"A red boat crossing a calm lake.", add_bos=True)
-        if not prompt_tokens:
-            raise RuntimeError("Gemma tokenizer returned no tokens")
-        llm.reset()
-        llm.eval(prompt_tokens)
-        n_layers, n_tokens, n_embd = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32()
-        ptr = binding.llama_get_gemma3_layer_outputs(llm._ctx.ctx, ctypes.byref(n_layers), ctypes.byref(n_tokens), ctypes.byref(n_embd))
-        actual = (n_layers.value, n_tokens.value, n_embd.value)
-        if not ptr or actual != (49, len(prompt_tokens), 3840):
-            raise ValueError(f"Gemma native capture invalid: shape={actual}, tokens={len(prompt_tokens)}")
-        raw = np.ctypeslib.as_array(ptr, shape=(n_layers.value*n_tokens.value*n_embd.value,))
-        states = raw.reshape(n_tokens.value, n_layers.value, n_embd.value).copy()
-        if not np.isfinite(states).all():
-            raise ValueError("Gemma capture contains non-finite values")
-        states = torch.from_numpy(states).to(dtype=torch.bfloat16)
-        variance = torch.mean(states ** 2, dim=-1, keepdim=True)
-        features = (states * torch.rsqrt(variance + 1e-6)).reshape(1, n_tokens.value, 188160)
-        batch, tokens = 1, n_tokens.value
-        del raw, states, variance
-        llm.close()
-        llm = None
-        feature_source = "actual_gemma"
+        try:
+            if not hasattr(binding, "llama_get_gemma3_layer_outputs"):
+                raise RuntimeError("Installed llama_cpp is missing llama_get_gemma3_layer_outputs")
+            if not gemma_path.is_file():
+                raise FileNotFoundError(f"Gemma GGUF not found: {gemma_path}")
+            llm = Llama(model_path=str(gemma_path), n_gpu_layers=15, n_ctx=256, n_batch=64, logits_all=True, use_mmap=True, verbose=False)
+            prompt_tokens = llm.tokenize(b"A red boat crossing a calm lake.", add_bos=True)
+            if not prompt_tokens:
+                raise RuntimeError("Gemma tokenizer returned no tokens")
+            llm.reset()
+            llm.eval(prompt_tokens)
+            n_layers, n_tokens, n_embd = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32()
+            ptr = binding.llama_get_gemma3_layer_outputs(llm._ctx.ctx, ctypes.byref(n_layers), ctypes.byref(n_tokens), ctypes.byref(n_embd))
+            actual = (n_layers.value, n_tokens.value, n_embd.value)
+            if not ptr or actual != (49, len(prompt_tokens), 3840):
+                raise ValueError(f"Gemma native capture invalid: shape={actual}, tokens={len(prompt_tokens)}")
+            raw = np.ctypeslib.as_array(ptr, shape=(n_layers.value*n_tokens.value*n_embd.value,))
+            states = raw.reshape(n_tokens.value, n_layers.value, n_embd.value).copy()
+            if not np.isfinite(states).all():
+                raise ValueError("Gemma capture contains non-finite values")
+            states = torch.from_numpy(states).to(dtype=torch.bfloat16)
+            variance = torch.mean(states ** 2, dim=-1, keepdim=True)
+            features = (states * torch.rsqrt(variance + 1e-6)).reshape(1, n_tokens.value, 188160)
+            batch, tokens = 1, n_tokens.value
+            del raw, states, variance
+            feature_source = "actual_gemma"
+        finally:
+            if llm is not None:
+                llm.close()
+                llm = None
     gc.collect()
 
     with safe_open(str(projection_path), framework="pt", device="cpu") as sf:
