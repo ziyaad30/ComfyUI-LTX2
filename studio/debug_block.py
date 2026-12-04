@@ -183,9 +183,28 @@ def _audio_latent_geometry(path: str, frames: int, fps: float) -> tuple[int, int
     audio_config = config.get("audio_vae")
     if not isinstance(audio_config, dict):
         raise ValueError("Audio VAE metadata is missing config.audio_vae.")
-    sample_rate = int(audio_config["sampling_rate"])
-    hop_length = int(audio_config["mel_hop_length"])
-    mel_bins = int(audio_config["mel_bins"])
+    # Checkpoint metadata uses both spellings across LTX audio-VAE releases.
+    sample_rate_value = audio_config.get("sampling_rate", audio_config.get("sample_rate"))
+    if sample_rate_value is None:
+        raise ValueError(
+            "Audio VAE config is missing both 'sampling_rate' and 'sample_rate'; "
+            f"available keys: {sorted(audio_config.keys())}"
+        )
+    hop_length_value = audio_config.get("mel_hop_length", audio_config.get("hop_length"))
+    if hop_length_value is None:
+        raise ValueError(
+            "Audio VAE config is missing 'mel_hop_length'/'hop_length'; "
+            f"available keys: {sorted(audio_config.keys())}"
+        )
+    mel_bins_value = audio_config.get("mel_bins", audio_config.get("n_mel_channels"))
+    if mel_bins_value is None:
+        raise ValueError(
+            "Audio VAE config is missing 'mel_bins'/'n_mel_channels'; "
+            f"available keys: {sorted(audio_config.keys())}"
+        )
+    sample_rate = int(sample_rate_value)
+    hop_length = int(hop_length_value)
+    mel_bins = int(mel_bins_value)
     latent_frames = round((float(frames) / float(fps)) * sample_rate / hop_length / 4)
     frequency_bins = mel_bins // 4
     if latent_frames < 1 or frequency_bins != 16:
