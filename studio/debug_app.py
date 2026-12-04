@@ -105,7 +105,7 @@ async function runConnectorPayloadTest(){
  button.disabled=true;button.textContent="Dequantizing connector payloads…";report.textContent="Reading and dequantizing connector tensors one at a time on CPU (bounded per tensor)…";
  try{const response=await fetch("/api/test/gguf-connector-payloads",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
  const body=await response.text();let result;
- try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\s+/g," "));}
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Dequantize connector payloads";}
