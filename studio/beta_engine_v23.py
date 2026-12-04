@@ -254,7 +254,7 @@ class LTX23BetaEngine:
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 2, "Capturing Gemma 49-layer V2 features")
-            self._report(progress, started, 3, "Running LTX-2.3 projections and AV connectors on CUDA")
+            self._report(progress, started, 3, "Preparing LTX-2.3 V2 conditioning · CPU connector-weight loading, CUDA projection and connector execution")
             positive = conditioning_module.encode_prompt_v23(
                 prompt=prompt,
                 gemma_path=str(Path(settings["gemma_model_path"]).expanduser()),
