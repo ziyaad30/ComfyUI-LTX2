@@ -194,7 +194,7 @@ def encode_prompt_v23(
             connector = _load_connector(reader, runtime_module, cfg, include_registers=True)
             with torch.inference_mode():
                 conditioned, returned_mask = connector(projected.float(), None)
-            expected_tokens = max(1024, features.shape[1])
+            expected_tokens = math.ceil(max(1024, features.shape[1]) / 128) * 128
             if returned_mask is not None or tuple(conditioned.shape) != (1, expected_tokens, cfg["width"]):
                 raise RuntimeError(f"{modality} connector output shape/mask is invalid")
             if not bool(torch.isfinite(conditioned).all().item()):
