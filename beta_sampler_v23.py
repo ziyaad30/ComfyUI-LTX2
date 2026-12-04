@@ -909,6 +909,38 @@ class LTX2GenerationCancelled(Exception):
     """Raised when a Studio generation is cooperatively interrupted."""
 
 
+def _validate_global_adaln(handle, prefix, width, coefficient):
+    """Validate one global timestep AdaLN MLP from the GGUF header."""
+    reader = handle.reader
+    expected = (
+        (f"{prefix}.emb.timestep_embedder.linear_1", 256, width),
+        (f"{prefix}.emb.timestep_embedder.linear_2", width, width),
+        (f"{prefix}.linear", width, coefficient * width),
+    )
+    for stem, in_features, out_features in expected:
+        weight_name = stem + ".weight"
+        _, dims, kind, _ = _entry(reader, weight_name)
+        if len(dims) != 2 or tuple(map(int, dims)) != (in_features, out_features):
+            raise ValueError(
+                f"{weight_name}: GGUF dimensions {list(dims)}; expected "
+                f"[{in_features}, {out_features}] (input, output)"
+            )
+        if kind not in (0, 30, 11, 13):
+            raise ValueError(
+                f"{weight_name}: unsupported GGUF type {GGML_TYPES.get(kind, kind)}"
+            )
+        bias_name = stem + ".bias"
+        _, bias_dims, bias_kind, _ = _entry(reader, bias_name)
+        if tuple(map(int, bias_dims)) != (out_features,):
+            raise ValueError(
+                f"{bias_name}: GGUF dimensions {list(bias_dims)}; expected [{out_features}]"
+            )
+        if bias_kind not in (0, 30, 11, 13):
+            raise ValueError(
+                f"{bias_name}: unsupported GGUF type {GGML_TYPES.get(bias_kind, bias_kind)}"
+            )
+
+
 def validate_checkpoint_schema(handle):
     """Header-only validation of all 48 LTX-2.3 blocks and global AdaLN modules."""
     # LTX-2.3 config: has_prompt_adaln=true and AV timestep scale=1000.
