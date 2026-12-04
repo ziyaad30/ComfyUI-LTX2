@@ -437,6 +437,7 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
 
         block_reports = []
         all_block_ok = True
+        blocks_ok = 0
         for block_index in range(8):
             runtime_block = {
                 key[len(f"transformer_1d_blocks.{block_index}."):]: shape
@@ -468,6 +469,7 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
                 and not shape_mismatches
             )
             all_block_ok = all_block_ok and block_ok
+            blocks_ok += int(block_ok)
             if not block_ok and len(block_reports) < 2:
                 block_reports.append({
                     "block": block_index,
@@ -486,13 +488,7 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
         results[modality] = {
             "target": {"layers": 8, "heads": cfg["heads"], "head_dim": cfg["head_dim"], "width": cfg["width"]},
             "blocks_checked": 8,
-            "blocks_ok": 8 if all_block_ok else sum(
-                1 for i in range(8)
-                if (lambda idx: (
-                    f"{prefix}.transformer_1d_blocks.{idx}.attn1.to_gate_logits.weight" in tensor_map
-                    and f"{prefix}.transformer_1d_blocks.{idx}.attn1.to_gate_logits.bias" in tensor_map
-                ))(i)
-            ),
+            "blocks_ok": blocks_ok,
             "block_schema_ok": all_block_ok,
             "register_shape_ok": register_ok,
             **({"mismatch_examples": block_reports} if block_reports else {}),
