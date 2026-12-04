@@ -9,6 +9,7 @@ from flask import Flask, jsonify, render_template_string, request
 
 DEFAULT_CONNECTOR = r"C:/Users/User/PycharmProjects/pythonProject/models/clip/ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
 DEFAULT_GGUF = r"C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-1.1-Q3_K_S.gguf"
+DEFAULT_GEMMA = r"C:/Users/User/PycharmProjects/pythonProject/models/clip/gemma-3-12b-it-Q3_K_S.gguf"
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="[LTX23-PROJECTION-SCHEMA] %(levelname)s: %(message)s")
 log = logging.getLogger("LTX23ProjectionSchema")
@@ -30,7 +31,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <p class="sub">Validates the LTX-2.3 V2 dual-projection schema from the safetensors header only. No Gemma inference, CUDA, tensor payload loading, or production changes.</p>
 <section class="panel">
 <label for="gemma">LTX-2.3 Gemma GGUF</label>
-<input id="gemma" placeholder="Enter the local Gemma 3 19B GGUF path">
+<input id="gemma" value="C:/Users/User/PycharmProjects/pythonProject/models/clip/gemma-3-12b-it-Q3_K_S.gguf">
 <p class="note">Runs a short real Gemma prompt, captures all 49 hidden layers, and validates V2 feature preparation. Uses 15 GPU layers; no projection weights or connector blocks are loaded in this isolated test.</p>
 <button id="gemmaRun" onclick="runBetaGemmaCaptureTest()">Test real Gemma V2 capture</button>
 <label for="connector">LTX-2.3 embeddings connector checkpoint</label>
@@ -54,6 +55,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="registerRun" onclick="runConnectorRegisterTest()" style="margin:8px 0 0 8px">Test beta register tokens</button>
 <button id="projectionRun" onclick="runBetaProjectionTest()" style="margin:8px 0 0 8px">Test beta V2 projections</button>
 <button id="pipelineRun" onclick="runBetaConditioningPipelineTest()" style="margin:8px 0 0 8px">Test beta conditioning pipeline</button>
+<button id="realPipelineRun" onclick="runBetaRealConditioningPipelineTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 conditioning</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -169,6 +171,16 @@ async function runBetaConditioningPipelineTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta conditioning pipeline";}
+}
+async function runBetaRealConditioningPipelineTest(){
+ const button=document.getElementById("realPipelineRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running real Gemma conditioning…";report.textContent="Capturing Gemma layers, then running actual V2 projections and both 8-block connectors on CPU…";
+ try{const response=await fetch("/api/test/beta-real-conditioning-pipeline",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test real Gemma → V2 conditioning";}
 }
 async function runBetaProjectionTest(){
  const button=document.getElementById("projectionRun"),report=document.getElementById("report");
@@ -491,6 +503,8 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
         import torch
         from gguf import GGUFReader
         import importlib.util
+        import ctypes
+        from llama_cpp import Llama, llama_cpp as binding
     except ImportError as exc:
         raise RuntimeError(f"Required diagnostic dependency is unavailable: {exc.name}") from exc
 
@@ -1560,7 +1574,7 @@ def beta_v2_projection_test():
         }), 500
 
 
-def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path) -> dict:
+def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gemma_path: Path | None = None) -> dict:
     if not projection_path.is_file():
         raise FileNotFoundError(f"V2 projection checkpoint not found: {projection_path}")
     if not gguf_path.is_file():
@@ -1593,17 +1607,44 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path) -> 
     }
     reports = {}
     quantization_types = Counter()
-    batch, tokens, embedding_dim, layers = 1, 2, 3840, 49
-    generator = torch.Generator(device="cpu").manual_seed(2304)
-    hidden_layers = torch.randn(
-        (batch, tokens, embedding_dim, layers),
-        generator=generator,
-        dtype=torch.bfloat16,
-        device="cpu",
-    )
-    variance = torch.mean(hidden_layers ** 2, dim=2, keepdim=True)
-    features = (hidden_layers * torch.rsqrt(variance + 1e-6)).reshape(batch, tokens, 188160)
-    del hidden_layers, variance
+    embedding_dim, layers = 3840, 49
+    llm = None
+    if gemma_path is None:
+        batch, tokens = 1, 2
+        generator = torch.Generator(device="cpu").manual_seed(2304)
+        hidden_layers = torch.randn((batch, tokens, embedding_dim, layers), generator=generator, dtype=torch.bfloat16, device="cpu")
+        variance = torch.mean(hidden_layers ** 2, dim=2, keepdim=True)
+        features = (hidden_layers * torch.rsqrt(variance + 1e-6)).reshape(batch, tokens, 188160)
+        del hidden_layers, variance
+        feature_source = "synthetic"
+    else:
+        if not hasattr(binding, "llama_get_gemma3_layer_outputs"):
+            raise RuntimeError("Installed llama_cpp is missing llama_get_gemma3_layer_outputs")
+        if not gemma_path.is_file():
+            raise FileNotFoundError(f"Gemma GGUF not found: {gemma_path}")
+        llm = Llama(model_path=str(gemma_path), n_gpu_layers=15, n_ctx=256, n_batch=64, logits_all=True, use_mmap=True, verbose=False)
+        prompt_tokens = llm.tokenize(b"A red boat crossing a calm lake.", add_bos=True)
+        if not prompt_tokens:
+            raise RuntimeError("Gemma tokenizer returned no tokens")
+        llm.reset()
+        llm.eval(prompt_tokens)
+        n_layers, n_tokens, n_embd = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32()
+        ptr = binding.llama_get_gemma3_layer_outputs(llm._ctx.ctx, ctypes.byref(n_layers), ctypes.byref(n_tokens), ctypes.byref(n_embd))
+        actual = (n_layers.value, n_tokens.value, n_embd.value)
+        if not ptr or actual != (49, len(prompt_tokens), 3840):
+            raise ValueError(f"Gemma native capture invalid: shape={actual}, tokens={len(prompt_tokens)}")
+        raw = np.ctypeslib.as_array(ptr, shape=(n_layers.value*n_tokens.value*n_embd.value,))
+        states = raw.reshape(n_tokens.value, n_layers.value, n_embd.value).copy()
+        if not np.isfinite(states).all():
+            raise ValueError("Gemma capture contains non-finite values")
+        states = torch.from_numpy(states).to(dtype=torch.bfloat16)
+        variance = torch.mean(states ** 2, dim=-1, keepdim=True)
+        features = (states * torch.rsqrt(variance + 1e-6)).reshape(1, n_tokens.value, 188160)
+        batch, tokens = 1, n_tokens.value
+        del raw, states, variance
+        llm.close()
+        llm = None
+        feature_source = "actual_gemma"
     gc.collect()
 
     with safe_open(str(projection_path), framework="pt", device="cpu") as sf:
@@ -1695,13 +1736,45 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path) -> 
     gc.collect()
     return {
         "modalities": reports,
-        "synthetic_gemma_hidden_shape": [batch, tokens, embedding_dim, layers],
+        "gemma_hidden_shape": [batch, tokens, embedding_dim, layers],
+        "feature_source": feature_source,
         "feature_shape": [batch, tokens, 188160],
         "quantization_types": dict(sorted(quantization_types.items())),
         "memory_mode": "CPU BF16 aggregate projection; CPU FP32 beta connector; actual V2 projection safetensors and actual GGUF connector tensors; modalities sequential; no CUDA",
-        "scope": "Execute the V2 49-layer feature preparation and actual modality projection, then load and execute all eight actual GGUF connector blocks on the projected tokens. Registers are excluded here because their 8-to-1024 expansion is independently validated; Gemma inference and full 1024-token attention are excluded.",
+        "scope": "Use actual Gemma 49-layer capture when a Gemma path is supplied, then execute actual V2 modality projections and all eight actual GGUF connector blocks. The default legacy route retains synthetic input; the real-Gemma route excludes register expansion and full 1024-token attention.",
         "pipeline_ok": all(item["pipeline_ok"] for item in reports.values()),
     }
+
+
+@app.post("/api/test/beta-real-conditioning-pipeline")
+def beta_real_conditioning_pipeline_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        gemma_value = str(payload.get("gemma_path", DEFAULT_GEMMA)).strip()
+        if not gemma_value:
+            raise ValueError("Gemma GGUF path is required")
+        projection_path = Path(str(payload.get("connector_path", DEFAULT_CONNECTOR))).expanduser()
+        gguf_path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _test_beta_conditioning_pipeline(projection_path, gguf_path, Path(gemma_value).expanduser())
+        return jsonify({
+            "test_id": "LTX23-BETA-REAL-CONDITIONING-PIPELINE-001",
+            "result": "PASS" if report["pipeline_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta real conditioning pipeline failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-REAL-CONDITIONING-PIPELINE-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
 
 
 @app.post("/api/test/beta-conditioning-pipeline")
