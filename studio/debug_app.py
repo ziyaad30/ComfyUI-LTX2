@@ -51,7 +51,7 @@ button:disabled{opacity:.55;cursor:wait}
 </head>
 <body><main class="wrap">
 <h1>LTX-2.3 · Spatial Upscaler Test Bench</h1>
-<p class="sub">Isolated testing with pre-generated video. T2V and I2V generation engines and sampler are not part of this test bench.</p>
+<p class="sub">Isolated testing with pre-generated video. Existing T2V and I2V generation paths remain untouched; Test 4 invokes a separate debug-only refinement pass.</p>
 <section class="panel">
 <strong>Test 1 · Checkpoint header and architecture inventory</strong>
 <p class="note">Reads only the safetensors header. It does not load the 996 MB tensor payload, allocate CUDA memory, encode video, or modify files.</p>
@@ -586,7 +586,7 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
             "refinement_steps": 3,
             "refinement_sigma_schedule": list(STAGE_2_SIGMAS),
             "refinement_initialization": "torch.lerp(clean_latent, gaussian_noise, 0.909375)",
-            "refinement_audio_input": "source audio VAE latent for AV cross-attention; original audio packets are preserved",
+            "refinement_audio_input": "source audio VAE latent for AV cross-attention; original audio packets are preserved" if audio_present else "zero audio latent for AV cross-attention; source has no audio",
             "refinement_transformer_blocks": 48,
         }
     finally:
