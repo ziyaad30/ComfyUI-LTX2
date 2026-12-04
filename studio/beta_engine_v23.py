@@ -292,11 +292,8 @@ class LTX23BetaEngine:
                 raise ValueError("Generation mode must be t2v or i2v.")
 
             steps = int(payload.get("steps", sampler_module.distilled_step_count()))
-            if not 1 <= steps <= 50:
-                raise ValueError(
-                    "Sampling steps must be between 1 and 50.  "
-                    "The current beta sampler supports up to 50 steps."
-                )
+            if steps < 1:
+                raise ValueError("Sampling steps must be a positive integer.")
             frame_rate = float(payload.get("frame_rate", 24.0))
             width = int(payload.get("width", 768))
             height = int(payload.get("height", 512))
