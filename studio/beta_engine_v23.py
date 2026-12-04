@@ -199,7 +199,7 @@ class LTX23BetaEngine:
         audio_path = None
         output_id = uuid.uuid4().hex
 
-        package = self._core("gguf_mmap")
+        package = self._core("studio.beta_runtime.gguf_mmap_v23")
         runtime_module = self._core("studio.standalone_runtime.runtime_model")
         conditioning_module = self._core("studio.beta_runtime.conditioning_v23")
         sampler_module = self._core("beta_sampler_v23")
@@ -211,7 +211,7 @@ class LTX23BetaEngine:
             if not prompt:
                 raise ValueError("Enter a prompt first.")
 
-            steps = int(payload.get("steps", 4))
+            steps = int(payload.get("steps", 8))
             frame_rate = float(payload.get("frame_rate", 24.0))
             width = int(payload.get("width", 768))
             height = int(payload.get("height", 512))
@@ -226,8 +226,10 @@ class LTX23BetaEngine:
                 duration_seconds = (frames - 1) / frame_rate
             seed = int(payload.get("seed", 0))
 
-            if not 1 <= steps <= 50:
-                raise ValueError("Sampling steps must be between 1 and 50.")
+            if steps != 8:
+                raise ValueError(
+                    "This LTX-2.3 distilled-1.1 checkpoint requires exactly 8 sampling steps."
+                )
             if not 1 <= frame_rate <= 120:
                 raise ValueError("Frame rate must be between 1 and 120.")
             if width < 64 or height < 64 or width % 32 or height % 32:
@@ -239,7 +241,7 @@ class LTX23BetaEngine:
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 1, "Mapping LTX-2.3 GGUF checkpoint")
-            gguf_handle = package.LTX2GGUFHandle(str(Path(settings["gguf_path"]).expanduser()))
+            gguf_handle = package.LTX23GGUFHandle(str(Path(settings["gguf_path"]).expanduser()))
             runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
             native_runtime = runtime_module.LTX2NativeRuntime(
                 runtime_model,
