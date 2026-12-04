@@ -68,13 +68,18 @@ def _capture_gemma_features(prompt: str, gemma_path: str, gpu_layers: int) -> to
         del raw
         if not np.isfinite(states).all():
             raise RuntimeError("Gemma capture contains NaN or Inf")
-        # Native capture is [T,L,D]. Normalize each layer per token, then
-        # flatten the 49 hidden layers to the V2 aggregate input width.
-        hidden = torch.from_numpy(states).to(dtype=torch.bfloat16).unsqueeze(0)
+        # The native capture is [T,L,D], but the official LTX V2
+        # feature extractor consumes [B,T,D,L]. The projection was trained
+        # with hidden-width first and layer index last; flattening [L,D]
+        # silently scrambles all 188160 projection input positions.
+        native_states = torch.from_numpy(states).to(dtype=torch.bfloat16)
         del states
-        variance = torch.mean(hidden.square(), dim=-1, keepdim=True)
+        hidden = native_states.permute(0, 2, 1).unsqueeze(0).contiguous()
+        del native_states
+        variance = torch.mean(hidden.square(), dim=2, keepdim=True)
         normalized = hidden * torch.rsqrt(variance + 1e-6)
         features = normalized.reshape(1, n_tokens.value, FEATURE_WIDTH).contiguous()
+        del hidden, variance, normalized
         if not torch.isfinite(features).all():
             raise RuntimeError("V2 Gemma feature preparation produced NaN or Inf")
         return features
