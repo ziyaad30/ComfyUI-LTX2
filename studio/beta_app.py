@@ -263,6 +263,18 @@ def api_generate():
     prompt = str(payload.get("prompt", "")).strip()
     if not prompt:
         return jsonify({"error": "Enter a prompt first."}), 400
+    try:
+        steps = int(payload.get("steps", 8))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Sampling steps must be an integer from 4 to 8."}), 400
+    if not 4 <= steps <= 8:
+        return jsonify({
+            "error": (
+                "This beta runtime supports the LTX-2.3 Distilled GGUF only "
+                "with 4-8 steps. Dev GGUF needs its separate 20+ step schedule."
+            )
+        }), 400
+    payload["steps"] = steps
 
     job_id = uuid.uuid4().hex
     with jobs_lock:
