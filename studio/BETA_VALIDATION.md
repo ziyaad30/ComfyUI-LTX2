@@ -42,6 +42,6 @@ From the `studio` directory, run:
 python beta_app.py
 ```
 
-Open `http://127.0.0.1:7861`, verify the five model paths under Configuration, enter a prompt, keep the initial run conservative (for example 64x64 or 256x256, 9 frames, exactly 8 steps), then click Generate. The actual generation writes its MP4 under `studio/beta_outputs`; the earlier diagnostics did not write files.
+Open `http://127.0.0.1:7861`, verify the five model paths under Configuration, enter a prompt, keep the initial run conservative (for example 64x64 or 256x256, 9 frames, 4 steps), then click Generate. The actual generation writes its MP4 under `studio/beta_outputs`; the earlier diagnostics did not write files.
 
 The first beta_app generation is the first real prompt-to-video quality test. Start small; only increase resolution, frame count, and steps after observing VRAM use and output quality.
