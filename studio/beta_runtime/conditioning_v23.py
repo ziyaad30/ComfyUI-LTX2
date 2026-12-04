@@ -146,6 +146,42 @@ def _load_connector(reader, runtime_module, cfg, include_registers=True):
     return connector
 
 
+def _aggregate_projection_cuda(sf, prefix: str, features: torch.Tensor, cfg: dict) -> torch.Tensor:
+    """Execute the BF16 aggregate projection on CUDA in bounded FP32 chunks.
+
+    SM75 GPUs lack native BF16 tensor cores. Promote small BF16 checkpoint
+    slices to FP32 on CUDA rather than executing the projection on CPU or
+    allocating the full 1.5-GB video matrix on a 4-GB GPU.
+    """
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is required for LTX-2.3 text conditioning; CPU fallback is disabled.")
+    device = torch.device("cuda")
+    weight_slice = sf.get_slice(prefix + ".weight")
+    shape = tuple(int(v) for v in weight_slice.get_shape())
+    if shape != (cfg["width"], FEATURE_WIDTH):
+        raise ValueError(f"{prefix} weight shape mismatch: {shape}")
+    bias = sf.get_tensor(prefix + ".bias")
+    if tuple(bias.shape) != (cfg["width"],) or bias.dtype != torch.bfloat16:
+        raise ValueError(f"{prefix} bias shape/dtype mismatch")
+    if weight_slice[0:1, 0:1].dtype != torch.bfloat16:
+        raise TypeError(f"{prefix} weight must be BF16")
+    x = features.to(device=device, dtype=torch.float32)
+    x = x * math.sqrt(cfg["width"] / GEMMA_WIDTH)
+    output = torch.zeros((x.shape[0], x.shape[1], cfg["width"]), device=device, dtype=torch.float32)
+    chunk_width = 4096
+    with torch.inference_mode():
+        for start in range(0, FEATURE_WIDTH, chunk_width):
+            stop = min(FEATURE_WIDTH, start + chunk_width)
+            weight = weight_slice[:, start:stop].to(device=device, dtype=torch.float32)
+            output.add_(F.linear(x[..., start:stop], weight))
+            del weight
+        output.add_(bias.to(device=device, dtype=torch.float32))
+    del x, bias
+    if not bool(torch.isfinite(output).all().item()):
+        raise RuntimeError(f"{prefix} CUDA projection returned NaN or Inf")
+    return output
+
+
 def encode_prompt_v23(
     prompt: str,
     gemma_path: str,
@@ -154,7 +190,9 @@ def encode_prompt_v23(
     gpu_layers: int = 15,
     gguf_reader=None,
 ) -> list:
-    """Return sampler CONDITIONING [[context, {attention_mask: bool tensor}]]."""
+    """Return sampler conditioning with CUDA-resident LTX-2.3 AV context."""
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is required for LTX-2.3 conditioning; CPU fallback is disabled.")
     if not Path(projection_path).expanduser().is_file():
         raise FileNotFoundError(f"LTX-2.3 projection checkpoint not found: {projection_path}")
     if not Path(gguf_path).expanduser().is_file():
@@ -177,38 +215,27 @@ def encode_prompt_v23(
             raise ValueError("Aggregate projection checkpoint model_version must be 2.3.0")
         for modality, cfg in MODALITIES.items():
             prefix = f"text_embedding_projection.{modality}_aggregate_embed"
-            weight = sf.get_tensor(prefix + ".weight")
-            bias = sf.get_tensor(prefix + ".bias")
-            expected = (cfg["width"], FEATURE_WIDTH)
-            if tuple(weight.shape) != expected or tuple(bias.shape) != (cfg["width"],):
-                raise ValueError(f"{modality} aggregate projection shape mismatch")
-            if weight.dtype != torch.bfloat16 or bias.dtype != torch.bfloat16:
-                raise TypeError(f"{modality} aggregate projection must be BF16")
-            projected_input = features * math.sqrt(cfg["width"] / GEMMA_WIDTH)
-            with torch.inference_mode():
-                projected = F.linear(projected_input, weight, bias)
-            del weight, bias, projected_input
-            if tuple(projected.shape) != (1, features.shape[1], cfg["width"]):
-                raise RuntimeError(f"{modality} projection returned an invalid shape")
-            if not bool(torch.isfinite(projected).all().item()):
-                raise RuntimeError(f"{modality} projection returned NaN or Inf")
+            projected = _aggregate_projection_cuda(sf, prefix, features, cfg)
             connector = _load_connector(reader, runtime_module, cfg, include_registers=True)
             with torch.inference_mode():
-                conditioned, returned_mask = connector(projected.float(), None)
+                conditioned, returned_mask = connector(
+                    projected, None, execution_device=torch.device("cuda")
+                )
             expected_tokens = math.ceil(max(1024, features.shape[1]) / 128) * 128
             if returned_mask is not None or tuple(conditioned.shape) != (1, expected_tokens, cfg["width"]):
                 raise RuntimeError(f"{modality} connector output shape/mask is invalid")
-            if not bool(torch.isfinite(conditioned).all().item()):
-                raise RuntimeError(f"{modality} connector output contains NaN or Inf")
-            outputs[modality] = conditioned.to(dtype=torch.bfloat16).contiguous()
+            if conditioned.device.type != "cuda" or not bool(torch.isfinite(conditioned).all().item()):
+                raise RuntimeError(f"{modality} connector output is not finite CUDA data")
+            outputs[modality] = conditioned.contiguous()
             del projected, connector, conditioned
+            torch.cuda.empty_cache()
             gc.collect()
 
     del features, reader
     gc.collect()
     context = torch.cat((outputs["video"], outputs["audio"]), dim=-1)
     del outputs
-    if tuple(context.shape[-1:]) != (6144,) or not bool(torch.isfinite(context).all().item()):
-        raise RuntimeError(f"Invalid LTX-2.3 AV context: {tuple(context.shape)}")
-    mask = torch.ones(context.shape[:2], dtype=torch.bool, device="cpu")
+    if context.device.type != "cuda" or tuple(context.shape[-1:]) != (6144,) or not bool(torch.isfinite(context).all().item()):
+        raise RuntimeError(f"Invalid LTX-2.3 CUDA AV context: {tuple(context.shape)} on {context.device}")
+    mask = torch.ones(context.shape[:2], dtype=torch.bool, device=context.device)
     return [[context, {"attention_mask": mask}]]

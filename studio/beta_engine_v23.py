@@ -211,7 +211,7 @@ class LTX23BetaEngine:
             if not prompt:
                 raise ValueError("Enter a prompt first.")
 
-            steps = int(payload.get("steps", 8))
+            steps = sampler_module.distilled_step_count()
             frame_rate = float(payload.get("frame_rate", 24.0))
             width = int(payload.get("width", 768))
             height = int(payload.get("height", 512))
@@ -226,10 +226,6 @@ class LTX23BetaEngine:
                 duration_seconds = (frames - 1) / frame_rate
             seed = int(payload.get("seed", 0))
 
-            if steps != 8:
-                raise ValueError(
-                    "This LTX-2.3 distilled-1.1 checkpoint requires exactly 8 sampling steps."
-                )
             if not 1 <= frame_rate <= 120:
                 raise ValueError("Frame rate must be between 1 and 120.")
             if width < 64 or height < 64 or width % 32 or height % 32:
@@ -256,7 +252,7 @@ class LTX23BetaEngine:
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 2, "Capturing Gemma 49-layer V2 features")
-            self._report(progress, started, 3, "Applying LTX-2.3 aggregate projections and AV connectors")
+            self._report(progress, started, 3, "Running LTX-2.3 projections and AV connectors on CUDA")
             positive = conditioning_module.encode_prompt_v23(
                 prompt=prompt,
                 gemma_path=str(Path(settings["gemma_model_path"]).expanduser()),
@@ -326,7 +322,6 @@ class LTX23BetaEngine:
                 positive=positive,
                 video_template=video_latent,
                 audio_template=audio_latent,
-                steps=steps,
                 frame_rate=frame_rate,
                 seed=seed,
                 causal_temporal_positioning=False,

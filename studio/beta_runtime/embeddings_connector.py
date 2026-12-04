@@ -147,7 +147,12 @@ class StandaloneEmbeddings1DConnector(nn.Module):
             torch.empty(self.num_learnable_registers, self.inner_dim, dtype=dtype, device=device)
         )
 
-    def forward(self, hidden_states: torch.Tensor, attention_mask: torch.Tensor | None = None):
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        execution_device: torch.device | None = None,
+    ):
         if hidden_states.ndim != 3 or hidden_states.shape[-1] != self.inner_dim:
             raise ValueError(
                 f"Expected connector input [B,T,{self.inner_dim}], got {tuple(hidden_states.shape)}"
@@ -218,6 +223,12 @@ class StandaloneEmbeddings1DConnector(nn.Module):
             self.positional_embedding_max_pos[0],
         )
         for block in self.transformer_1d_blocks:
+            if execution_device is not None:
+                block.to(device=execution_device, dtype=hidden_states.dtype)
             hidden_states = block(hidden_states, attention_mask, matrix)
+            if execution_device is not None:
+                block.to(device="cpu")
+                if execution_device.type == "cuda":
+                    torch.cuda.empty_cache()
         hidden_states = F.rms_norm(hidden_states, (hidden_states.shape[-1],), eps=1e-6)
         return hidden_states, attention_mask

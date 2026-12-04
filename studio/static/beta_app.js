@@ -1,11 +1,11 @@
 const byId = (id) => document.getElementById(id);
 
-const INPUT_STORAGE_KEY = "ltx23-beta-studio:last-inputs:v2";
+const INPUT_STORAGE_KEY = "ltx23-beta-studio:last-inputs:v3";
 const PERSISTED_INPUTS = [
-  "prompt", "steps", "duration", "fps", "frames", "width", "height", "seed",
+  "prompt", "duration", "fps", "frames", "width", "height", "seed",
   "gguf_path", "gemma_model_path", "connector_path",
   "video_vae_path", "audio_vae_path",
-  "i2v-prompt", "i2v-strength", "i2v-steps", "i2v-duration", "i2v-fps",
+  "i2v-prompt", "i2v-strength", "i2v-duration", "i2v-fps",
   "i2v-frames", "i2v-width", "i2v-height", "i2v-seed",
 ];
 
@@ -261,7 +261,6 @@ async function startGeneration(mode = "t2v") {
   const payload = {
     mode: mode,
     prompt: byId(prefix + "prompt").value.trim(),
-    steps: Number(byId(prefix + "steps").value),
     frame_rate: Number(byId(prefix + "fps").value),
     duration_seconds: Number(byId(prefix + "duration").value),
     width: Number(byId(prefix + "width").value),
