@@ -58,13 +58,13 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:14px;
 </head>
 <body><main class="wrap">
 <h1>LTX-2.3 · Block Prefetch Benchmark</h1>
-<p class="sub">Compares the existing sequential block loader against a debug-only single-GPU-pool asynchronous host-prefetch path. The production/Beta sampler is not modified.</p>
+<p class="sub">Runs the debug-only single-GPU-pool asynchronous host-prefetch path by itself. It does not repeat the sequential baseline and does not modify the production/Beta sampler.</p>
 <section class="panel">
 <strong>Workload</strong>
 <p class="note">Dummy 640 × 360 (16:9) video · 3.00 seconds · 24 FPS · 73 frames · edge-padded to 640 × 384 for VAE alignment · latent grid 20 × 12 (240 tokens) · 4 sampling steps · 48 transformer blocks per step. This is close to the 225-token 480 × 480 workload. Dummy AV conditioning is used; the actual distilled GGUF supplies the block weights. Gemma and both VAEs are not loaded.</p>
-<p class="note">The benchmark runs sequential first, then overlapped prefetch. The prefetch path uses one reusable GPU staging pool and one bounded (maximum 256 MiB) pinned host buffer set. It reads the next block into pinned RAM on a worker thread while the current block computes, then transfers into the single GPU pool after the current block finishes. It does not change transformer math.</p>
+<p class="note">This is a prefetch-only benchmark; the sequential baseline is not rerun. The prefetch path uses one reusable GPU staging pool and one bounded (maximum 256 MiB) pinned host buffer set. It reads the next block into pinned RAM on a worker thread while the current block computes, then transfers into the single GPU pool after the current block finishes. It does not change transformer math.</p>
 <p class="path" id="model-path">Reading configured GGUF path…</p>
-<button id="preflight" type="button" onclick="preflightTest()">Quick preflight (no model/GPU)</button>\n<button id="run" type="button" onclick="startTest()">Run comparison</button>
+<button id="preflight" type="button" onclick="preflightTest()">Quick preflight (no model/GPU)</button>\n<button id="run" type="button" onclick="startTest()">Run prefetch-only test</button>
 <button id="stop" type="button" onclick="stopTest()" disabled>STOP TEST</button>
 </section>
 <section class="panel" aria-live="polite">
@@ -108,7 +108,7 @@ async function preflightTest(){
   document.getElementById('report').textContent=JSON.stringify(d,null,2);
 }
 async function startTest(){
-  document.getElementById('report').textContent='Starting benchmark…';
+  document.getElementById('report').textContent='Starting prefetch-only test…';
   const r=await fetch('/api/run',{method:'POST'});
   const d=await r.json();
   if(!r.ok){document.getElementById('report').textContent=JSON.stringify(d,null,2);return;}
@@ -300,10 +300,9 @@ class SinglePoolPrefetch:
         }
         self._released = False
 
-    def validate_host_prefetch_buffer() -> dict[str, Any]:
+def validate_host_prefetch_buffer() -> dict[str, Any]:
     """Fast CPU-only regression test for pinned-buffer writes from a worker thread."""
     import torch
-
     source = torch.arange(256, dtype=torch.float32)
     with torch.inference_mode():
         with torch.inference_mode(False):
@@ -311,13 +310,11 @@ class SinglePoolPrefetch:
         if torch.is_inference(pinned):
             raise RuntimeError("Pinned buffer is an inference tensor.")
     errors: list[str] = []
-
     def copy_on_worker():
         try:
             pinned.copy_(source)
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
-
     thread = threading.Thread(target=copy_on_worker, daemon=True)
     thread.start()
     thread.join()
@@ -336,7 +333,7 @@ class SinglePoolPrefetch:
     }
 
 
-def _stage_block(self, block_index):
+    def _stage_block(self, block_index):
         batch = self.Batch(self)
         block = self.block_type(self.reader, block_index, batch)
         return {"block": block, "batch": batch, "index": block_index}
@@ -482,9 +479,17 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
     controller = None
     original_pool_type = sampler.ReusableBlockStagingPool
     original_block_type = sampler.BlockSwapGGUFBlockWeights
+    reference_seconds = 2064.0
     report: dict[str, Any] = {
-        "test_id": "LTX23-BLOCK-PREFETCH-001",
+        "test_id": "LTX23-BLOCK-PREFETCH-ONLY-001",
         "result": "RUNNING",
+        "mode": "prefetch_only",
+        "sequential_rerun": False,
+        "comparison_reference": {
+            "sequential_seconds": reference_seconds,
+            "sequential_hms": "00:34:24",
+            "source": "Previously measured 4-step sequential baseline (4 × 00:08:36); not rerun.",
+        },
         "workload": {
             "video_resolution": "640x360 (16:9)",
             "vae_aligned_canvas": "640x384 (edge padding only)",
@@ -508,8 +513,8 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
         audio_time, audio_frequency = _audio_latent_geometry(str(audio_vae_path), 73, 24.0)
         report["checkpoint_blocks_validated"] = int(schema["blocks_ok"])
         report["audio_latent_shape"] = [1, 8, audio_time, audio_frequency]
-        update_state(stage="Preparing dummy latents", percent=3, detail="Creating CPU dummy AV latents and 1024-token dummy conditioning.")
 
+        update_state(stage="Preparing prefetch-only workload", percent=3, detail="Creating CPU dummy AV latents and 1024-token dummy conditioning.")
         video_template = {
             "samples": torch.zeros((1, 128, 10, 12, 20), dtype=torch.float32, device="cpu"),
             "downscale_ratio_spacial": 32,
@@ -522,140 +527,71 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
         attention_mask = torch.ones((1, 1024), dtype=torch.bool, device="cpu")
         positive = [(context, {"attention_mask": attention_mask})]
         runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
-        native_model = runtime_module.LTX2NativeRuntime(
-            runtime_model, handle, "Debug-only block prefetch benchmark"
-        )
+        native_model = runtime_module.LTX2NativeRuntime(runtime_model, handle, "Debug-only prefetch-only benchmark")
 
-        def run_phase(name: str, percent_start: float, percent_span: float):
-            phase_started = time.perf_counter()
-
-            def progress(event):
-                pct = percent_start + (float(event.get("percent", 0.0)) / 100.0) * percent_span
-                update_state(
-                    stage=f"{name} · step {event.get('step', '—')} · block {event.get('block', '—')}",
-                    percent=round(pct, 1),
-                    detail=str(event.get("label", "Processing transformer blocks")),
-                )
-
-            torch.cuda.synchronize()
-            torch.cuda.reset_peak_memory_stats()
-            output = sampler.sample_block_swap(
-                native_model=native_model,
-                positive=positive,
-                video_template=video_template,
-                audio_template=audio_template,
-                frame_rate=24.0,
-                seed=123456,
-                causal_temporal_positioning=False,
-                working_set_trim_interval=15,
-                cancel_event=cancel_event,
-                progress_callback=progress,
-                steps=4,
-            )
-            torch.cuda.synchronize()
-            elapsed = time.perf_counter() - phase_started
-            peak_mb = torch.cuda.max_memory_allocated() / (1024 * 1024)
-            video_cpu = output[0]["samples"].detach().to(device="cpu")
-            audio_cpu = output[1]["samples"].detach().to(device="cpu")
-            del output
-            return {
-                "elapsed_seconds": round(elapsed, 2),
-                "peak_cuda_allocated_mb": round(peak_mb, 1),
-                "video_output": video_cpu,
-                "audio_output": audio_cpu,
-            }
-
-        if cancel_event.is_set():
-            raise sampler.LTX2GenerationCancelled("Stopped before sequential baseline.")
-        update_state(status="running", stage="Sequential baseline", percent=4, detail="Running the existing synchronous/reused-buffer path first.")
-        baseline = run_phase("Sequential baseline", 4, 44)
-        report["sequential"] = {
-            "elapsed_seconds": baseline["elapsed_seconds"],
-            "peak_cuda_allocated_mb": baseline["peak_cuda_allocated_mb"],
-        }
-        if cancel_event.is_set():
-            raise sampler.LTX2GenerationCancelled("Stopped after sequential baseline.")
-
-        # Keep this transition visible long enough for the browser's 500 ms
-        # status poll to display it before prefetch progress replaces the label.
-        update_state(
-            stage="BASELINE COMPLETE — STARTING PREFETCH TEST",
-            percent=49.5,
-            detail=(
-                f"Sequential baseline finished in {baseline['elapsed_seconds']:.2f}s. "
-                "Next: SINGLE-POOL PREFETCH with one bounded pinned host buffer set."
-            ),
-        )
-        if cancel_event.wait(2.0):
-            raise sampler.LTX2GenerationCancelled("Stopped between baseline and prefetch.")
-
-        del video_template, audio_template, context, attention_mask, positive
-        gc.collect()
-        torch.cuda.empty_cache()
-
-        # Recreate identical dummy inputs for the second run.
-        video_template = {
-            "samples": torch.zeros((1, 128, 10, 12, 20), dtype=torch.float32, device="cpu"),
-            "downscale_ratio_spacial": 32,
-        }
-        audio_template = {
-            "samples": torch.zeros((1, 8, audio_time, audio_frequency), dtype=torch.float32, device="cpu"),
-            "type": "audio",
-        }
-        context = torch.zeros((1, 1024, 6144), dtype=torch.float32, device="cpu")
-        attention_mask = torch.ones((1, 1024), dtype=torch.bool, device="cpu")
-        positive = [(context, {"attention_mask": attention_mask})]
-
-        if cancel_event.is_set():
-            raise sampler.LTX2GenerationCancelled("Stopped before overlapped prefetch.")
         controller = SinglePoolPrefetch(sampler, handle, cancel_event)
         sampler.ReusableBlockStagingPool = lambda: controller
         sampler.BlockSwapGGUFBlockWeights = controller.make_block
-        try:
-            update_state(stage="Overlapped prefetch", percent=50, detail="Single GPU pool; next block is staged in bounded pinned RAM while the current block computes.")
-            prefetched = run_phase("Overlapped prefetch", 50, 44)
-        finally:
-            sampler.ReusableBlockStagingPool = original_pool_type
-            sampler.BlockSwapGGUFBlockWeights = original_block_type
-            controller.release()
 
-        video_diff = float((baseline["video_output"] - prefetched["video_output"]).abs().max().item())
-        audio_diff = float((baseline["audio_output"] - prefetched["audio_output"]).abs().max().item())
-        numerically_equal = bool(
-            torch.allclose(baseline["video_output"], prefetched["video_output"], rtol=1e-4, atol=1e-4)
-            and torch.allclose(baseline["audio_output"], prefetched["audio_output"], rtol=1e-4, atol=1e-4)
+        def progress(event):
+            pct = 3.0 + (float(event.get("percent", 0.0)) / 100.0) * 94.0
+            update_state(
+                stage=f"Prefetch only · step {event.get('step', '—')} · block {event.get('block', '—')}",
+                percent=round(pct, 1),
+                detail=str(event.get("label", "Processing transformer blocks with asynchronous host prefetch")),
+            )
+
+        if cancel_event.is_set():
+            raise sampler.LTX2GenerationCancelled("Stopped before prefetch run.")
+        update_state(status="running", stage="Prefetch only", percent=3, detail="Running 4 steps with single-pool asynchronous host prefetch. No sequential pass will run.")
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        started = time.perf_counter()
+        output = sampler.sample_block_swap(
+            native_model=native_model,
+            positive=positive,
+            video_template=video_template,
+            audio_template=audio_template,
+            frame_rate=24.0,
+            seed=123456,
+            causal_temporal_positioning=False,
+            working_set_trim_interval=15,
+            cancel_event=cancel_event,
+            progress_callback=progress,
+            steps=4,
         )
-        speedup = (
-            (baseline["elapsed_seconds"] - prefetched["elapsed_seconds"]) /
-            max(0.001, baseline["elapsed_seconds"])
-        ) * 100.0
-        benchmark_result = (
-            "FAIL" if not numerically_equal
-            else "PASS" if speedup > 1.0
-            else "NO_SPEEDUP"
-        )
+        torch.cuda.synchronize()
+        elapsed = time.perf_counter() - started
+        peak_mb = torch.cuda.max_memory_allocated() / (1024 * 1024)
+        video_output = output[0]["samples"]
+        audio_output = output[1]["samples"]
+        finite_output = bool(torch.isfinite(video_output).all().item() and torch.isfinite(audio_output).all().item())
+        output_shapes = {"video": list(video_output.shape), "audio": list(audio_output.shape)}
+        del output, video_output, audio_output
+
+        prefetch_metrics = controller.report_metrics()
+        controller.release()
+        controller = None
+        speed_change = (reference_seconds - elapsed) / reference_seconds * 100.0
         report.update({
-            "result": benchmark_result,
-            "sequential": report["sequential"],
-            "prefetch_faster": speedup > 1.0,
-            "overlapped": {
-                "elapsed_seconds": prefetched["elapsed_seconds"],
-                "peak_cuda_allocated_mb": prefetched["peak_cuda_allocated_mb"],
-                **controller.report_metrics(),
+            "result": "PREFETCH_ONLY_COMPLETE" if finite_output else "FAIL",
+            "prefetch": {
+                "elapsed_seconds": round(elapsed, 2),
+                "peak_cuda_allocated_mb": round(peak_mb, 1),
+                **prefetch_metrics,
             },
-            "speed_change_percent": round(speedup, 1),
-            "video_max_abs_difference": video_diff,
-            "audio_max_abs_difference": audio_diff,
-            "outputs_numerically_equal": numerically_equal,
-            "total_seconds": round(
-                report["sequential"]["elapsed_seconds"] + prefetched["elapsed_seconds"], 2
-            ),
+            "output_shapes": output_shapes,
+            "outputs_finite": finite_output,
+            "numerical_parity_checked": False,
+            "prefetch_vs_previous_sequential_percent": round(speed_change, 1),
+            "faster_than_previous_sequential_reference": elapsed < reference_seconds,
+            "total_seconds": round(elapsed, 2),
         })
         update_state(
             status="completed",
-            stage="Benchmark completed",
+            stage="Prefetch-only test completed",
             percent=100,
-            detail=f"Numerical parity: {numerically_equal}. Speed change: {speedup:+.1f}%.",
+            detail=f"Prefetch run: {elapsed:.1f}s. Previous sequential reference: {reference_seconds:.0f}s. Numerical parity was not tested.",
             report=report,
         )
         return report
@@ -691,7 +627,7 @@ def worker(cancel_event: threading.Event):
     except Exception as exc:
         cancelled = "CANCELLED" in str(exc) or type(exc).__name__ == "LTX2GenerationCancelled"
         report = {
-            "test_id": "LTX23-BLOCK-PREFETCH-001",
+            "test_id": "LTX23-BLOCK-PREFETCH-ONLY-001",
             "result": "ABORTED" if cancelled else "ERROR",
             "error": "Test stopped at a safe block boundary." if cancelled else f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 2),
