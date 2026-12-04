@@ -293,14 +293,20 @@ async function runBetaVaeLoadTest(){
  finally{button.disabled=false;button.textContent="Test beta VAE weight loading";}
 }
 async function runBetaFullDecodeTest(){
- const button=document.getElementById("fullDecodeRun"),report=document.getElementById("report");
- button.disabled=true;button.textContent="Running sampler → VAE decode…";report.textContent="Running actual Gemma conditioning, all 48 transformer blocks for 8 distilled steps, then sequential CUDA video/audio VAE decode…";
- try{const response=await fetch("/api/test/beta-full-av-decode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value,video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
- const body=await response.text();let result;try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
- fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
- catch(error){fullReport=String(error);report.textContent=fullReport;}
- finally{button.disabled=false;button.textContent="Run 8-step sampler → video/audio VAE decode";}
+ const button=document.getElementById("fullDecodeRun"),report=document.getElementById("report"),panel=document.getElementById("samplerProgress");
+ const stage=document.getElementById("samplerProgressStage"),pct=document.getElementById("samplerProgressPct"),bar=document.getElementById("samplerProgressBar"),detail=document.getElementById("samplerProgressDetail");
+ button.disabled=true;button.textContent="Running sampler → VAE decode…";panel.style.display="block";bar.style.width="0%";pct.textContent="0%";stage.textContent="Starting…";detail.textContent="Real Gemma conditioning → 8 distilled steps → sequential video/audio VAE decode.";
+ report.textContent="Running actual Gemma conditioning and all 48 transformer blocks for eight distilled steps, then decoding both AV outputs with the beta VAEs. Tiny in-memory latents; no files saved.";
+ let poller=null;
+ try{
+  poller=setInterval(async()=>{try{const r=await fetch("/api/test/beta-cuda-sampler-progress");if(!r.ok)return;const p=await r.json();const value=Math.max(0,Math.min(100,Number(p.percent)||0));bar.style.width=value.toFixed(1)+"%";pct.textContent=value.toFixed(1)+"%";stage.textContent=p.stage||"Running…";detail.textContent=[p.step,p.block,p.elapsed,p.eta_seconds==null?"ETA calculating":"ETA "+Math.ceil(p.eta_seconds)+"s"].filter(Boolean).join(" · ");}catch(_){ }},500);
+  const response=await fetch("/api/test/beta-full-av-decode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value,video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
+  const body=await response.text();let result;try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;bar.style.width=result.result==="PASS"?"100%":bar.style.width;pct.textContent=result.result==="PASS"?"100%":pct.textContent;stage.textContent=result.result==="PASS"?"Completed":"Test failed";detail.textContent="8 distilled steps · 384 block executions · AV VAE decode · "+(result.total_seconds||"?")+"s total";
+ }catch(error){fullReport=String(error);report.textContent=fullReport;stage.textContent="Test failed";detail.textContent=String(error);}
+ finally{if(poller!==null)clearInterval(poller);button.disabled=false;button.textContent="Run 8-step sampler → video/audio VAE decode";}
 }
+
 async function runBetaVaeRoundtripTest(){
  const button=document.getElementById("betaVaeRoundtripRun"),report=document.getElementById("report");
  button.disabled=true;button.textContent="Running beta VAE round trips…";report.textContent="Running tiny video and audio encode/decode tests sequentially on CUDA…";
