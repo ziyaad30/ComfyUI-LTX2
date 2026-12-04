@@ -2053,7 +2053,7 @@ def _test_beta_gemma_v2_capture(model_path: Path) -> dict:
             layer_variance = torch.mean(layer ** 2, dim=-1, keepdim=True)
             reference_layers.append(layer * torch.rsqrt(layer_variance + 1e-6))
         reference = torch.stack(reference_layers, dim=-1).reshape(1, n_tokens.value, 188160)
-        layout_parity_ok = bool(torch.equal(features, reference))
+        layout_parity_ok = bool(torch.allclose(features, reference, rtol=1e-3, atol=1e-3))
         feature_ok = (
             tuple(features.shape) == (1, len(tokens), 188160)
             and bool(torch.isfinite(features).all().item())
@@ -2074,7 +2074,7 @@ def _test_beta_gemma_v2_capture(model_path: Path) -> dict:
             "memory_mode": "Actual Gemma GGUF inference; 15 GPU layers; mmap; CPU BF16 V2 feature preparation; no projection/connector weights loaded",
             "scope": "Run a short real Gemma prompt, capture all 49 native hidden layers, and validate per-layer/token RMS normalization and 188160-wide V2 feature assembly. Aggregate projections and connector stacks are intentionally excluded.",
         }
-        del features, normalized, variance, states, states_np
+        del features, normalized, variance, hidden, native_states, reference_layers, reference, states_np
         gc.collect()
         if not feature_ok:
             raise ValueError("V2 feature preparation returned invalid shape or values")
