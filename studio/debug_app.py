@@ -47,6 +47,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="loadRun" onclick="runConnectorLoadTest()" style="margin:8px 0 0 8px">Test beta weight loading</button>
 <button id="forwardRun" onclick="runConnectorForwardTest()" style="margin:8px 0 0 8px">Test beta connector forward pass</button>
 <button id="stackRun" onclick="runConnectorStackTest()" style="margin:8px 0 0 8px">Test full 8-block beta stack</button>
+<button id="registerRun" onclick="runConnectorRegisterTest()" style="margin:8px 0 0 8px">Test beta register tokens</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -142,6 +143,16 @@ async function runConnectorStackTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test full 8-block beta stack";}
+}
+async function runConnectorRegisterTest(){
+ const button=document.getElementById("registerRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Testing register tokens…";report.textContent="Loading actual register tensors and checking 1024-token expansion on CPU…";
+ try{const response=await fetch("/api/test/beta-connector-registers",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta register tokens";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -1252,6 +1263,139 @@ def beta_connector_stack_test():
         log.error("Beta connector stack test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-CONNECTOR-STACK-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+def _test_beta_connector_registers(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        import gc
+        import numpy as np
+        import torch
+        from gguf import GGUFReader, dequantize
+        import importlib.util
+    except ImportError as exc:
+        raise RuntimeError(f"Required beta register-test dependency is unavailable: {exc.name}") from exc
+
+    runtime_path = Path(__file__).parent / "beta_runtime" / "embeddings_connector.py"
+    spec = importlib.util.spec_from_file_location("ltx23_beta_connector_registers", runtime_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load beta connector module")
+    runtime_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime_module)
+
+    reader = GGUFReader(str(path), mode="r")
+    tensor_map = {str(t.name): t for t in reader.tensors}
+    configs = {
+        "video": {"prefix": "video_embeddings_connector", "width": 4096, "heads": 32, "head_dim": 128},
+        "audio": {"prefix": "audio_embeddings_connector", "width": 2048, "heads": 32, "head_dim": 64},
+    }
+    reports = {}
+    quantization_types = Counter()
+    input_length = 8
+    expected_length = 1024
+
+    for modality, cfg in configs.items():
+        connector = runtime_module.StandaloneEmbeddings1DConnector(
+            attention_head_dim=cfg["head_dim"],
+            num_attention_heads=cfg["heads"],
+            num_layers=0,
+            positional_embedding_max_pos=(4096,),
+            num_learnable_registers=128,
+            apply_gated_attention=True,
+            dtype=torch.float32,
+            device=torch.device("cpu"),
+        )
+        register = tensor_map.get(f"{cfg['prefix']}.learnable_registers")
+        if register is None:
+            raise KeyError(f"Missing register tensor for {modality}")
+        expected_shape = (128, cfg["width"])
+        actual_shape = tuple(reversed([int(v) for v in register.shape]))
+        if actual_shape != expected_shape:
+            raise ValueError(
+                f"Register shape mismatch for {modality}: {actual_shape} != {expected_shape}"
+            )
+        elements = int(register.n_elements)
+        if elements * 4 > 320 * 1024 * 1024:
+            raise MemoryError(f"Register tensor exceeds 320 MiB safety limit: {modality}")
+        decoded = dequantize(register.data, register.tensor_type)
+        if int(decoded.size) != elements or not np.isfinite(decoded).all():
+            raise ValueError(f"Invalid decoded register payload: {modality}")
+        values = np.asarray(decoded).reshape(expected_shape).copy()
+        parameter = connector.learnable_registers
+        with torch.no_grad():
+            parameter.copy_(torch.from_numpy(values).to(dtype=parameter.dtype))
+        register_finite = bool(torch.isfinite(parameter).all().item())
+        quantization_types[getattr(register.tensor_type, "name", str(register.tensor_type))] += 1
+
+        generator = torch.Generator(device="cpu").manual_seed(2304)
+        hidden = torch.randn(
+            (1, input_length, cfg["width"]),
+            generator=generator,
+            dtype=torch.float32,
+            device="cpu",
+        )
+        with torch.inference_mode():
+            output, returned_mask = connector(hidden)
+        output_finite = bool(torch.isfinite(output).all().item())
+        output_shape = tuple(output.shape)
+        reports[modality] = {
+            "register_shape": list(parameter.shape),
+            "register_finite": register_finite,
+            "input_shape": list(hidden.shape),
+            "output_shape": list(output_shape),
+            "expected_output_tokens": expected_length,
+            "output_finite": output_finite,
+            "attention_mask_none": returned_mask is None,
+            "register_expansion_ok": (
+                output_shape == (1, expected_length, cfg["width"])
+                and register_finite
+                and output_finite
+                and returned_mask is None
+            ),
+        }
+        del output, hidden, parameter, values, decoded, connector
+        gc.collect()
+
+    del tensor_map, reader
+    gc.collect()
+    all_ok = all(item["register_expansion_ok"] for item in reports.values())
+    return {
+        "modalities": reports,
+        "input_sequence_length": input_length,
+        "expanded_sequence_length": expected_length,
+        "quantization_types": dict(sorted(quantization_types.items())),
+        "memory_mode": "CPU FP32 beta runtime; actual GGUF register tensors; zero transformer layers to isolate register insertion and final normalization; no CUDA",
+        "scope": "Load and validate both actual 128-register tensors, execute the beta runtime register expansion from 8 to 1024 tokens, and check output shape/finiteness. Transformer attention/FFN is intentionally bypassed in this isolated register-layout test.",
+        "register_expansion_ok": all_ok,
+    }
+
+
+@app.post("/api/test/beta-connector-registers")
+def beta_connector_registers_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _test_beta_connector_registers(path)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONNECTOR-REGISTERS-001",
+            "result": "PASS" if report["register_expansion_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta connector register test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONNECTOR-REGISTERS-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
