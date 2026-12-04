@@ -15,7 +15,8 @@ from .quant_linear import LTX2DenseLinear, LTX2PackedKQuantLinear
 from .studio.standalone_runtime.runtime_model import LTX2NativeRuntime
 VIDEO_DIM=4096
 AUDIO_DIM=2048
-VIDEO_CONTEXT_DIM=4096\nAUDIO_CONTEXT_DIM=2048
+VIDEO_CONTEXT_DIM=4096
+AUDIO_CONTEXT_DIM=2048
 HEADS=32
 VIDEO_HEAD_DIM=128
 AUDIO_HEAD_DIM=64
