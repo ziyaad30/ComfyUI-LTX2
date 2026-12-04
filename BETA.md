@@ -11,14 +11,31 @@ This document records only the current implementation and behavior that have bee
 - A real T2V generation completed successfully at **256×256, 4 sampling steps**.
 - The prompt used for the recovery test was: "A woman with blonde hair tied in a bun looks at the camera".
 - The working result was restored after correcting the sampler's velocity-to-X0 handling.
-- The transformer predicts velocity, not X0. Preserve these conversions in `beta_sampler_v23.py`:
+- The transformer predicts velocity, not X0. Preserve the following sampler math in `beta_sampler_v23.py`.
+
+**T2V — no reference-image mask:** the model input is the current noisy video latent `vs`, so convert predicted video/audio velocities to X0 as follows:
 
 ```python
-video_x0 = (model_vs.float() - vv.float() * float(sigma)).to(vs.dtype).float()
+video_x0 = (vs.float() - vv.float() * float(sigma)).to(vs.dtype).float()
 audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
 ```
 
-- Do not replace these with direct assignments from the model velocity outputs. That earlier regression produced noisy video and audio.
+**I2V — reference-image mask active:** preserved reference tokens stay clean at timestep zero. First blend the clean reference latent into the current noisy video latent to form the actual model input. Convert the predicted video velocity to X0 using that blended model input, then restore the clean reference tokens in X0 before the Euler update. Audio uses the same velocity-to-X0 conversion as T2V:
+
+```python
+preserve = 1.0 - video_mask
+model_vs = vs.float() * video_mask + image_latent.float() * preserve
+
+video_x0 = (model_vs.float() - vv.float() * float(sigma)).to(vs.dtype).float()
+video_x0 = video_x0 * video_mask + image_latent.float() * (1.0 - video_mask)
+
+audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
+```
+
+Here, `video_mask == 1` denotes tokens being denoised and `video_mask == 0` denotes preserved reference tokens. Do not noise the preserved reference tokens while their model timestep is zero. The I2V video X0 formula deliberately uses `model_vs` (the exact blended input passed to the model), not raw `vs`; the second blend guarantees the preserved region remains the original clean reference latent.
+
+- Never replace velocity-to-X0 conversion with direct assignment from model velocity outputs. That earlier regression produced noisy video and audio.
+- Keep the I2V clean-reference blending and audio conversion exactly as documented; do not collapse the I2V path into the T2V video formula.
 - The T2V engine uses `causal_temporal_positioning = False`.
 
 ### Image-to-video (I2V)
