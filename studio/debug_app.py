@@ -597,7 +597,7 @@ def _encode_source_audio_latent(video_bytes, frame_count, frame_rate, audio_pres
         torch.cuda.empty_cache()
 
 
-def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame_rate, audio_present, prompt, seed=0):
+def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes, frame_count, frame_rate, audio_present, prompt, seed=0):
     import torch
 
     settings = _load_refinement_settings()
@@ -635,8 +635,28 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
         runtime_management = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.model_management")
         runtime_management.collect_runtime_garbage()
 
+        video_samples = upscaled_video_latent.detach().to(device="cpu", dtype=torch.float32).contiguous().clone()
+        reference_latent = start_image_latent.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        expected_reference_shape = (
+            video_samples.shape[0], video_samples.shape[1], 1,
+            video_samples.shape[3], video_samples.shape[4],
+        )
+        if tuple(reference_latent.shape) != expected_reference_shape:
+            raise RuntimeError(
+                f"I2V start-image latent shape {tuple(reference_latent.shape)}; "
+                f"expected {expected_reference_shape}."
+            )
+        if not bool(torch.isfinite(reference_latent).all().item()):
+            raise RuntimeError("I2V start-image latent contains NaN or Inf.")
+        video_samples[:, :, :1] = reference_latent
+        video_noise_mask = torch.ones(
+            (video_samples.shape[0], 1, video_samples.shape[2], 1, 1),
+            dtype=torch.float32,
+        )
+        video_noise_mask[:, :, :1] = 0.0
         video_template = {
-            "samples": upscaled_video_latent.detach().to(device="cpu", dtype=torch.float32).contiguous(),
+            "samples": video_samples,
+            "noise_mask": video_noise_mask,
             "downscale_ratio_spacial": 32,
         }
         audio_template = {"samples": audio_latent, "type": "audio"}
@@ -698,6 +718,7 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
             "refinement_steps": 3,
             "refinement_sigma_schedule": list(STAGE_2_SIGMAS),
             "refinement_initialization": "torch.lerp(clean_latent, gaussian_noise, 0.909375)",
+            "refinement_reference_conditioning": "uploaded video's first frame VAE-encoded at 2x output resolution; inserted at latent frame 0 and preserved with noise_mask=0",
             "refinement_audio_input": "source audio VAE latent for AV cross-attention; original audio packets are preserved" if audio_present else "zero audio latent for AV cross-attention; source has no audio",
             "refinement_transformer_blocks": 48,
         }
@@ -802,6 +823,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         if valid_count < 9:
             raise ValueError("The source video must contain at least 9 decodable frames.")
         decoded_frames = decoded_frames[:valid_count]
+        start_frame_rgb = decoded_frames[0].copy()
         _set_video_progress("Preparing frames", 8, f"Prepared {valid_count} frames at {source_width}×{source_height} source resolution.")
 
         scale = min(1.0, 512.0 / max(source_width, source_height))
@@ -913,14 +935,41 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             )
         report["latent_output_shape"] = list(latent_upscaled.shape)
         if refinement_prompt:
-            _set_video_progress("Preparing refinement", 53, "Freeing video VAE memory before the transformer pass.")
+            _set_video_progress("Encoding I2V start image", 52, "Encoding the uploaded video's first frame at the 2x output resolution.")
             if not str(refinement_prompt).strip():
                 raise ValueError("Enter a prompt describing the source video for refinement.")
+            from _ltx2_studio_core.studio.standalone_runtime.primitives import common_upscale
+            start_pixels = torch.from_numpy(start_frame_rgb).to(dtype=torch.float32).unsqueeze(0).div_(255.0)
+            start_pixels = common_upscale(
+                start_pixels.movedim(-1, 1),
+                target_width * 2,
+                target_height * 2,
+                "bilinear",
+                "center",
+            ).movedim(1, -1).clamp_(0.0, 1.0)
+            start_image_latent = vae.encode(start_pixels).contiguous()
+            expected_start_shape = (1, 128, 1, target_height // 16, target_width // 16)
+            if tuple(start_image_latent.shape) != expected_start_shape:
+                raise RuntimeError(
+                    f"I2V start-image latent shape {tuple(start_image_latent.shape)}; "
+                    f"expected {expected_start_shape}."
+                )
+            if not bool(torch.isfinite(start_image_latent).all().item()):
+                raise RuntimeError("I2V start-image VAE encoding contains NaN or Inf.")
+            report["i2v_start_image"] = {
+                "source": "first frame of uploaded video",
+                "encoded_resolution": [target_width * 2, target_height * 2],
+                "latent_shape": list(start_image_latent.shape),
+                "preserved_temporal_latent_frames": 1,
+            }
+            del start_pixels
+            _set_video_progress("Preparing refinement", 53, "Freeing video VAE memory before the transformer pass.")
             vae.close()
             vae = None
             torch.cuda.empty_cache()
             latent_upscaled, refinement_report = _run_ltx23_refinement(
                 latent_upscaled,
+                start_image_latent,
                 video_bytes,
                 valid_count,
                 frame_rate,
