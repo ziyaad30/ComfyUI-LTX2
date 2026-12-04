@@ -24,6 +24,52 @@ VIDEO_VAE_CHECKPOINT = Path(
 )
 LAST_VIDEO_OUTPUT = None
 
+_VIDEO_PROGRESS_LOCK = threading.Lock()
+_VIDEO_PROGRESS = {
+    "status": "idle", "percent": 0, "stage": "Ready",
+    "detail": "Waiting for a video test.", "elapsed_seconds": 0.0,
+    "eta_seconds": None,
+}
+
+
+def _set_video_progress(stage, percent, detail=None, status="running", eta_seconds=None):
+    now = time.perf_counter()
+    with _VIDEO_PROGRESS_LOCK:
+        started = _VIDEO_PROGRESS.get("_started_at", now)
+        _VIDEO_PROGRESS.update({
+            "status": status,
+            "percent": max(0, min(100, round(float(percent), 1))),
+            "stage": str(stage),
+            "detail": str(detail or stage),
+            "elapsed_seconds": round(now - started, 1),
+            "eta_seconds": round(float(eta_seconds), 1) if eta_seconds is not None else None,
+        })
+
+
+def _begin_video_progress(test_id):
+    with _VIDEO_PROGRESS_LOCK:
+        _VIDEO_PROGRESS.clear()
+        _VIDEO_PROGRESS.update({
+            "_started_at": time.perf_counter(),
+            "test_id": test_id,
+            "status": "running",
+            "percent": 0,
+            "stage": "Starting",
+            "detail": "Preparing uploaded video…",
+            "elapsed_seconds": 0.0,
+            "eta_seconds": None,
+        })
+
+
+def _read_video_progress():
+    with _VIDEO_PROGRESS_LOCK:
+        result = {key: value for key, value in _VIDEO_PROGRESS.items() if not key.startswith("_")}
+        started = _VIDEO_PROGRESS.get("_started_at")
+    if started is not None and result.get("status") == "running":
+        result["elapsed_seconds"] = round(time.perf_counter() - started, 1)
+    return result
+
+
 UPSCALE_CHECKPOINT = Path(
     r"C:\Users\User\PycharmProjects\pythonProject\models\latent_upscale_models\ltx-2.3-spatial-upscaler-x2-1.1.safetensors"
 )
@@ -46,6 +92,10 @@ button:disabled{opacity:.55;cursor:wait}
 .compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .compare-grid video{display:block;width:100%;max-height:420px;background:#080b10;border-radius:8px}
 .compare-label{font-weight:700;margin:4px 0 8px}
+.progress-track{height:14px;background:#0d1117;border:1px solid #354154;border-radius:99px;overflow:hidden;margin:12px 0 8px}
+#video-progress-bar{display:block;width:0;height:100%;background:#69a7f8;transition:width .25s ease}
+.progress-meta{display:flex;justify-content:space-between;gap:12px;color:#c9d6e5;font-size:13px;font-variant-numeric:tabular-nums}
+.progress-detail{color:#9ba8b8;font-size:12px;margin-top:6px}
 @media(max-width:700px){.compare-grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -70,6 +120,12 @@ button:disabled{opacity:.55;cursor:wait}
   <textarea id="refinement-prompt" rows="3" style="box-sizing:border-box;width:100%;margin:6px 0 10px;padding:10px;border-radius:8px;background:#0d1117;color:#e8edf5;border:1px solid #303a49" placeholder="Describe the people, objects, action and scene in the video"></textarea>
   <button id="refine-run" type="button" onclick="runVideoRefinement()">Run 2× + sampler refinement</button>
 </div>
+<section class="panel" id="video-progress-panel" hidden aria-live="polite">
+<strong id="video-progress-stage">Preparing video</strong>
+<div class="progress-track"><span id="video-progress-bar"></span></div>
+<div class="progress-meta"><span id="video-progress-percent">0%</span><span id="video-progress-time">0.0s elapsed</span></div>
+<div class="progress-detail" id="video-progress-detail">Waiting for progress…</div>
+</section>
 <button id="video-download" type="button" hidden onclick="downloadVideoPreview()">Download upscaled MP4</button>
 </section>
 <section class="panel" id="video-comparison" hidden>
@@ -110,6 +166,41 @@ async function runCudaSmoke(){
   }finally{button.disabled=false;}
 }
 let originalPreviewUrl=null,upscaledPreviewUrl=null,comparisonSync=false;
+
+let videoProgressTimer=null;
+function renderVideoProgress(data){
+  if(!data||!data.status)return;
+  const panel=document.getElementById('video-progress-panel');
+  panel.hidden=false;
+  document.getElementById('video-progress-stage').textContent=data.stage||'Working';
+  document.getElementById('video-progress-bar').style.width=(data.percent||0)+'%';
+  document.getElementById('video-progress-percent').textContent=(data.percent||0)+'%';
+  const elapsed=Number(data.elapsed_seconds||0).toFixed(1);
+  const eta=data.eta_seconds==null?'':(' · ~'+Number(data.eta_seconds).toFixed(0)+'s remaining');
+  document.getElementById('video-progress-time').textContent=elapsed+'s elapsed'+eta;
+  document.getElementById('video-progress-detail').textContent=data.detail||'';
+  if(data.status==='complete'||data.status==='failed'){
+    document.getElementById('video-progress-bar').style.background=data.status==='complete'?'#55c58a':'#e06b6b';
+  }else{
+    document.getElementById('video-progress-bar').style.background='#69a7f8';
+  }
+}
+async function pollVideoProgress(){
+  try{
+    const response=await fetch('/api/test/upscaler-progress',{cache:'no-store'});
+    if(response.ok)renderVideoProgress(await response.json());
+  }catch(_error){}
+}
+function startVideoProgressPolling(){
+  document.getElementById('video-progress-panel').hidden=false;
+  pollVideoProgress();
+  if(videoProgressTimer)clearInterval(videoProgressTimer);
+  videoProgressTimer=setInterval(pollVideoProgress,500);
+}
+function stopVideoProgressPolling(){
+  if(videoProgressTimer){clearInterval(videoProgressTimer);videoProgressTimer=null;}
+  pollVideoProgress();
+}
 function showVideoComparison(sourceFile,upscaledBlob){
   if(originalPreviewUrl)URL.revokeObjectURL(originalPreviewUrl);
   if(upscaledPreviewUrl)URL.revokeObjectURL(upscaledPreviewUrl);
@@ -132,6 +223,7 @@ async function runVideoPreview(){
   download.hidden=true;document.getElementById('video-comparison').hidden=true;
   if(!file){report.textContent='Select a short source video first.';return;}
   button.disabled=true;report.textContent='Encoding, upscaling and decoding the preview…';
+  startVideoProgressPolling();
   try{
     const body=new FormData();body.append('video',file);
     const response=await fetch('/api/test/upscaler-video-preview',{method:'POST',body});
@@ -144,7 +236,7 @@ async function runVideoPreview(){
     }
   }catch(error){
     report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-VIDEO-001',result:'ERROR',error:String(error)},null,2);
-  }finally{button.disabled=false;}
+  }finally{button.disabled=false;stopVideoProgressPolling();}
 }
 async function runVideoRefinement(){
   const button=document.getElementById('refine-run'), report=document.getElementById('report');
@@ -155,6 +247,7 @@ async function runVideoRefinement(){
   if(!file){report.textContent='Select a source video first.';return;}
   if(!prompt){report.textContent='Enter a prompt describing the source video before refinement.';return;}
   button.disabled=true;report.textContent='Running VAE encode, 2× latent upscaler and LTX-2.3 high-resolution sampler refinement…';
+  startVideoProgressPolling();
   try{
     const body=new FormData();body.append('video',file);body.append('prompt',prompt);
     const response=await fetch('/api/test/upscaler-video-refine',{method:'POST',body});
@@ -167,7 +260,7 @@ async function runVideoRefinement(){
     }
   }catch(error){
     report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-REFINEMENT-001',result:'ERROR',error:String(error)},null,2);
-  }finally{button.disabled=false;}
+  }finally{button.disabled=false;stopVideoProgressPolling();}
 }
 async function downloadVideoPreview(){
   const response=await fetch('/api/test/upscaler-video-download');
@@ -266,6 +359,7 @@ def _load_and_test_spatial_upscaler():
         report["vram_free_before_mb"] = round(free_before / 1024**2, 1)
         if free_before < 1250 * 1024**2:
             raise RuntimeError(f"Insufficient free VRAM: {free_before / 1024**2:.0f} MB; 1250 MB required.")
+        _set_video_progress("Loading spatial upscaler", 35, "Loading the 2× latent upscaler weights onto CUDA.")
         previous_dtype = torch.get_default_dtype()
         try:
             torch.set_default_dtype(torch.float16)
@@ -323,6 +417,10 @@ def _load_and_test_spatial_upscaler():
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
     report["total_seconds"] = round(time.perf_counter() - started, 3)
+    if report["result"] == "PASS":
+        _set_video_progress("Complete", 100, "Preview is ready.", status="complete", eta_seconds=0)
+    else:
+        _set_video_progress("Failed", _read_video_progress().get("percent", 0), report.get("error", "Test failed."), status="failed")
     return report
 
 
@@ -504,9 +602,11 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
 
     settings = _load_refinement_settings()
     _configure_refinement_imports()
+    _set_video_progress("Encoding source audio", 54, "Creating the audio latent used by AV cross-attention.")
     audio_latent = _encode_source_audio_latent(
         video_bytes, frame_count, frame_rate, audio_present, settings["audio_vae_path"]
     )
+    _set_video_progress("Loading refinement model", 58, "Checking the 48-block GGUF schema and preparing the model.")
     package = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.gguf_mmap_v23")
     runtime_module = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.runtime_model")
     conditioning_module = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.conditioning_v23")
@@ -523,6 +623,7 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
         native_runtime = runtime_module.LTX2NativeRuntime(
             runtime_model, gguf_handle, "Debug-only LTX-2.3 spatial upscaler stage-2 refinement"
         )
+        _set_video_progress("Encoding refinement prompt", 61, "Running Gemma and LTX conditioning.")
         positive = conditioning_module.encode_prompt_v23(
             prompt=prompt,
             gemma_path=settings["gemma_model_path"],
@@ -558,6 +659,16 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
             sampler_module._make_noise = stage2_make_noise
             sampler_module._sigma_schedule = lambda steps=None: STAGE_2_SIGMAS
             try:
+                def sampler_progress(item):
+                    sampler_percent = float(item.get("percent", 0.0))
+                    _set_video_progress(
+                        "Sampler refinement",
+                        65.0 + sampler_percent * 0.22,
+                        f"Step {item.get('step', '?')} · transformer block {item.get('block', '?')} · {item.get('label', 'Sampling')}",
+                        eta_seconds=item.get("eta_seconds"),
+                    )
+
+                _set_video_progress("Sampler refinement", 65, "Starting the 3-step high-resolution denoising pass.")
                 sampled_video, _ = sampler_module.sample_block_swap(
                     native_model=native_runtime,
                     positive=positive,
@@ -568,6 +679,7 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
                     causal_temporal_positioning=False,
                     working_set_trim_interval=15,
                     steps=3,
+                    progress_callback=sampler_progress,
                 )
             finally:
                 sampler_module._make_noise = original_make_noise
@@ -635,6 +747,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
     """In-memory LTX VAE/upscaler preview, optionally followed by isolated sampler refinement."""
     global LAST_VIDEO_OUTPUT
     started = time.perf_counter()
+    _set_video_progress("Reading source video", 3, "Inspecting video stream and decoding the first frames.")
     report = {
         "test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001" if refinement_prompt else "LTX23-SPATIAL-UPSCALER-VIDEO-001",
         "result": "FAIL",
@@ -689,6 +802,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         if valid_count < 9:
             raise ValueError("The source video must contain at least 9 decodable frames.")
         decoded_frames = decoded_frames[:valid_count]
+        _set_video_progress("Preparing frames", 8, f"Prepared {valid_count} frames at {source_width}×{source_height} source resolution.")
 
         scale = min(1.0, 512.0 / max(source_width, source_height))
         target_width = max(64, int(source_width * scale) // 32 * 32)
@@ -714,12 +828,14 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             "frame_rate": f"{frame_rate.numerator}/{frame_rate.denominator}",
         })
 
+        _set_video_progress("Loading video VAE", 12, "Loading the video encoder and decoder.")
         vae = StandaloneVideoVAE(
             str(VIDEO_VAE_CHECKPOINT),
             allow_tiled_fallback=False,
             cpu_storage_dtype=torch.bfloat16,
         )
         encoder = vae.model.encoder
+        _set_video_progress("VAE encoding", 20, f"Encoding {valid_count} frames into LTX video latents.")
         try:
             encoder.to(device=device, dtype=vae.dtype)
             with torch.inference_mode():
@@ -729,6 +845,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             encoder.to(device="cpu", dtype=vae.cpu_storage_dtype)
             torch.cuda.empty_cache()
         del pixels, encoded
+        _set_video_progress("VAE encode complete", 32, "Video latent created; checking normalization and finite values.")
 
         if latent_normalized.ndim != 5 or latent_normalized.shape[1] != 128:
             raise RuntimeError(f"Unexpected VAE latent shape: {tuple(latent_normalized.shape)}")
@@ -767,6 +884,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         del model_state
         if loaded != 72:
             raise RuntimeError(f"Expected 72 upscaler tensors, loaded {loaded}.")
+        _set_video_progress("Running 2× latent upscaler", 44, "Applying the spatial upscaler to the VAE latent.")
         upscaler_input = latent_raw.to(device=device, dtype=torch.float16)
         report["upscaler_input_stats"] = _latent_numeric_summary(upscaler_input)
         if not report["upscaler_input_stats"]["finite"]:
@@ -787,6 +905,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         del upscaled_raw, latent_normalized
         if not report["latent_renormalized_stats"]["finite"]:
             raise ValueError("VAE normalize produced NaN/Inf after the spatial upscaler.")
+        _set_video_progress("Checking upscaled latent", 51, "Validating 2× latent dimensions and numerical range.")
         expected_spatial = [target_height // 16, target_width // 16]
         if list(latent_upscaled.shape[-2:]) != expected_spatial:
             raise RuntimeError(
@@ -794,6 +913,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             )
         report["latent_output_shape"] = list(latent_upscaled.shape)
         if refinement_prompt:
+            _set_video_progress("Preparing refinement", 53, "Freeing video VAE memory before the transformer pass.")
             if not str(refinement_prompt).strip():
                 raise ValueError("Enter a prompt describing the source video for refinement.")
             vae.close()
@@ -816,6 +936,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
                 cpu_storage_dtype=torch.bfloat16,
             )
             torch.cuda.empty_cache()
+        _set_video_progress("VAE decoding", 88 if refinement_prompt else 60, "Decoding the final upscaled latent into RGB frames.")
         with torch.inference_mode():
             decoded = vae.decode(latent_upscaled)
         if decoded.ndim != 5 or decoded.shape[0] != 1 or decoded.shape[-1] != 3:
@@ -831,6 +952,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         vae = None
         torch.cuda.empty_cache()
 
+        _set_video_progress("Encoding MP4 and copying audio", 94 if refinement_prompt else 78, "Encoding preview frames and copying original audio packets.")
         output_buffer = io.BytesIO()
         output_container = av.open(output_buffer, mode="w", format="mp4")
         video_out = output_container.add_stream("libx264", rate=frame_rate)
@@ -930,6 +1052,7 @@ def test_upscaler_video_preview():
     payload = upload.read()
     if not payload:
         return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-VIDEO-001", "result": "FAIL", "error": "Uploaded video is empty."}), 400
+    _begin_video_progress("LTX23-SPATIAL-UPSCALER-VIDEO-001")
     return jsonify(_run_spatial_video_preview(payload))
 
 
@@ -944,7 +1067,13 @@ def test_upscaler_video_refine():
     payload = upload.read()
     if not payload:
         return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Uploaded video is empty."}), 400
+    _begin_video_progress("LTX23-SPATIAL-UPSCALER-REFINEMENT-001")
     return jsonify(_run_spatial_video_preview(payload, refinement_prompt=prompt))
+
+
+@app.get("/api/test/upscaler-progress")
+def get_upscaler_video_progress():
+    return jsonify(_read_video_progress())
 
 
 @app.get("/api/test/upscaler-video-download")
