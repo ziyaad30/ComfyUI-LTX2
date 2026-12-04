@@ -438,9 +438,8 @@ def _encode_source_audio_latent(video_bytes, frame_count, frame_rate, audio_pres
     import av
     import numpy as np
     import torch
-    from studio.standalone_audio_vae.runtime import StandaloneAudioVAE
-
-    audio_vae = StandaloneAudioVAE(audio_vae_path, device="cuda")
+    audio_runtime = importlib.import_module("_ltx2_studio_core.studio.standalone_audio_vae.runtime")
+    audio_vae = audio_runtime.StandaloneAudioVAE(audio_vae_path, device="cuda")
     try:
         latent_count = audio_vae.num_of_latents_from_frames(frame_count, float(frame_rate))
         if audio_present:
@@ -497,9 +496,6 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
 
     settings = _load_refinement_settings()
     _configure_refinement_imports()
-    from studio.standalone_audio_vae.runtime import StandaloneAudioVAE
-    del StandaloneAudioVAE
-
     audio_latent = _encode_source_audio_latent(
         video_bytes, frame_count, frame_rate, audio_present, settings["audio_vae_path"]
     )
@@ -527,8 +523,8 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
             gpu_layers=15,
             gguf_reader=gguf_handle.reader,
         )
-        from studio.standalone_runtime.model_management import collect_runtime_garbage
-        collect_runtime_garbage()
+        runtime_management = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.model_management")
+        runtime_management.collect_runtime_garbage()
 
         video_template = {
             "samples": upscaled_video_latent.detach().to(device="cpu", dtype=torch.float32).contiguous(),
@@ -593,8 +589,8 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
                 close()
         del sampled_video
         try:
-            from studio.standalone_runtime.model_management import collect_runtime_garbage
-            collect_runtime_garbage()
+            runtime_management = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.model_management")
+            runtime_management.collect_runtime_garbage()
         except Exception:
             pass
         torch.cuda.empty_cache()
