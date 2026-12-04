@@ -137,7 +137,8 @@ class LTX23BetaEngine:
             )
         return vae
 
-    def _load_video_vae(self, path: str):
+    @staticmethod
+    def _load_video_vae(path: str):
         import torch
 
         runtime = self._core("studio.standalone_video_vae.runtime")
