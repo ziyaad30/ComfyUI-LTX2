@@ -91,12 +91,52 @@ function showJobResult(result) {
   }
 }
 
+let etaSamplingStartedAt = null;
+let etaLastPercent = 0;
+
+function formatETA(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "Calculating…";
+  const total = Math.max(1, Math.round(seconds));
+  if (total < 60) return "~" + total + " sec";
+  const minutes = Math.floor(total / 60), remainder = total % 60;
+  if (minutes < 60) return "~" + minutes + " min" + (remainder ? " " + remainder + " sec" : "");
+  const hours = Math.floor(minutes / 60), mins = minutes % 60;
+  return "~" + hours + " hr" + (mins ? " " + mins + " min" : "");
+}
+
+function resetETA() {
+  etaSamplingStartedAt = null;
+  etaLastPercent = 0;
+  byId("metric-eta").textContent = "Calculating…";
+}
+
+function updateETA(progress) {
+  const isSamplerProgress = /^\\d+\\/48$/.test(String(progress.block || ""));
+  if (isSamplerProgress) {
+    const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+    if (etaSamplingStartedAt === null) etaSamplingStartedAt = performance.now();
+    etaLastPercent = Math.max(etaLastPercent, percent);
+    const fraction = etaLastPercent / 100;
+    if (fraction >= 0.999) {
+      byId("metric-eta").textContent = "Finishing…";
+      return;
+    }
+    const elapsed = (performance.now() - etaSamplingStartedAt) / 1000;
+    byId("metric-eta").textContent = fraction > 0.002
+      ? formatETA((elapsed / fraction) * (1 - fraction))
+      : "Calculating…";
+  } else if (etaSamplingStartedAt !== null) {
+    byId("metric-eta").textContent = "Finishing…";
+  }
+}
+
 function applyJobProgress(progress) {
   if (!progress) return;
   setProgress(progress.percent, progress.label);
   if (progress.step) byId("metric-step").textContent = progress.step;
   if (progress.block) byId("metric-block").textContent = progress.block;
   if (progress.elapsed) byId("metric-time").textContent = progress.elapsed;
+  updateETA(progress);
 }
 
 function watchExistingJob(jobId) {
@@ -249,6 +289,10 @@ async function startGeneration(mode = "t2v") {
   if (!response.ok) { addLog(data.error || "Generation could not start.", "error"); return; }
   window.activeJobId = data.job_id;
   setJobControls(true);
+  resetETA();
+  byId("metric-step").textContent = "—";
+  byId("metric-block").textContent = "—";
+  byId("metric-time").textContent = "—";
   byId("job-state").textContent = "QUEUED";
   setProgress(0, "Starting generation");
   addLog((mode === "i2v" ? "Image-to-video" : "Text-to-video") + " queued · " + data.job_id.slice(0, 8));
@@ -263,10 +307,12 @@ async function startGeneration(mode = "t2v") {
       if (event.step) byId("metric-step").textContent = event.step;
       if (event.block) byId("metric-block").textContent = event.block;
       if (event.elapsed) byId("metric-time").textContent = event.elapsed;
+      updateETA(event);
       if (event.message) addLog(event.message);
     } else if (event.type === "complete") {
       byId("job-state").textContent = "COMPLETE";
       setProgress(100, "Generation complete");
+      byId("metric-eta").textContent = "Complete";
       showJobResult(event.result);
       if (event.result.audio_url) { byId("result-audio").src = event.result.audio_url; byId("result-audio").hidden = false; }
       addLog("Generation completed.", "success");
@@ -275,12 +321,14 @@ async function startGeneration(mode = "t2v") {
       
     } else if (event.type === "cancelled") {
       byId("job-state").textContent = "CANCELLED";
+      byId("metric-eta").textContent = "Stopped";
       addLog("Generation interrupted. GPU staging memory released.", "muted");
       events.close();
       setJobControls(false);
       
     } else if (event.type === "error") {
       byId("job-state").textContent = "FAILED";
+      byId("metric-eta").textContent = "Unavailable";
       addLog(event.error, "error");
       events.close();
       setJobControls(false);
