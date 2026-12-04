@@ -1039,6 +1039,9 @@ def sample_block_swap(
     image_latent = (
         video_template["samples"].to(device="cuda") if video_mask is not None else None
     )
+    # Keep the original noise fixed: ComfyUI's flow inpaint path re-noises the
+    # preserved reference latent at each sigma using sigma*noise + (1-sigma)*latent.
+    video_noise = video["samples"] if video_mask is not None else None
     sigmas=_sigma_schedule(steps); handle=native_model.handle
     b=context.shape[0]
     if video["samples"].shape[0]!=b: raise ValueError("Latent and conditioning batch sizes differ")
@@ -1085,7 +1088,11 @@ def sample_block_swap(
             video_timestep_values = None
             if video_mask is not None:
                 preserve = 1.0 - video_mask
-                model_vs = vs.float() * video_mask + image_latent.float() * preserve
+                reference_noisy = (
+                    image_latent.float() * (1.0 - float(sigma))
+                    + video_noise.float() * float(sigma)
+                )
+                model_vs = vs.float() * video_mask + reference_noisy * preserve
                 model_vt, _, _, _ = _patchify(model_vs, as_, causal_temporal_positioning)
                 video_hidden = setup.global_linear(
                     "patchify_proj.weight",
