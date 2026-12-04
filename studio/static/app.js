@@ -91,8 +91,7 @@ function showJobResult(result) {
   }
 }
 
-let etaSamplingStartedAt = null;
-let etaLastPercent = 0;
+let etaSamplingStartedAt = false;
 
 function formatETA(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "Calculating…";
@@ -105,28 +104,21 @@ function formatETA(seconds) {
 }
 
 function resetETA() {
-  etaSamplingStartedAt = null;
-  etaLastPercent = 0;
-  byId("metric-eta").textContent = "Calculating…";
+  etaSamplingStartedAt = false;
+  byId("metric-eta").textContent = "Preparing…";
 }
 
 function updateETA(progress) {
-  const isSamplerProgress = /^\d+\/48$/.test(String(progress.block || ""));
-  if (isSamplerProgress) {
-    const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
-    if (etaSamplingStartedAt === null) etaSamplingStartedAt = performance.now();
-    etaLastPercent = Math.max(etaLastPercent, percent);
-    const fraction = etaLastPercent / 100;
-    if (fraction >= 0.999) {
-      byId("metric-eta").textContent = "Finishing…";
-      return;
-    }
-    const elapsed = (performance.now() - etaSamplingStartedAt) / 1000;
-    byId("metric-eta").textContent = fraction > 0.002
-      ? formatETA((elapsed / fraction) * (1 - fraction))
+  if (progress.eta_phase === "sampling") {
+    etaSamplingStartedAt = true;
+    const estimate = progress.eta_seconds;
+    byId("metric-eta").textContent = Number.isFinite(estimate)
+      ? (estimate <= 0 ? "Finalizing…" : formatETA(estimate))
       : "Calculating…";
-  } else if (etaSamplingStartedAt !== null) {
-    byId("metric-eta").textContent = "Finishing…";
+  } else if (etaSamplingStartedAt) {
+    byId("metric-eta").textContent = "Finalizing…";
+  } else {
+    byId("metric-eta").textContent = "Preparing…";
   }
 }
 
@@ -157,6 +149,7 @@ function watchExistingJob(jobId) {
       applyJobProgress(job.progress);
       if (job.status === "completed") {
         setProgress(100, "Generation complete");
+        byId("metric-eta").textContent = "Complete";
         showJobResult(job.result);
         addLog("Generation completed.", "success");
         setJobControls(false);
