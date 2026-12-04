@@ -1756,7 +1756,7 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gem
             features = (hidden * torch.rsqrt(variance + 1e-6)).reshape(1, n_tokens.value, 188160)
             batch, tokens = 1, n_tokens.value
             del native_states, hidden, variance
-            del raw, states, variance
+            del raw, states
             feature_source = "actual_gemma"
         finally:
             if llm is not None:
