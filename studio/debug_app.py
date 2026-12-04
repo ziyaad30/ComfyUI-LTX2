@@ -1,16 +1,24 @@
 from __future__ import annotations
 
+import io
 import json
 import struct
 import time
+from fractions import Fraction
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, render_template_string, request, send_file
 import torch
 from safetensors import safe_open
 from torch import nn
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 150 * 1024 * 1024
+
+VIDEO_VAE_CHECKPOINT = Path(
+    r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\vae\\ltx-2.3-22b-distilled_video_vae.safetensors"
+)
+LAST_VIDEO_OUTPUT = None
 
 UPSCALE_CHECKPOINT = Path(
     r"C:\Users\User\PycharmProjects\pythonProject\models\latent_upscale_models\ltx-2.3-spatial-upscaler-x2-1.1.safetensors"
@@ -43,6 +51,13 @@ button:disabled{opacity:.55;cursor:wait}
 <button id="run" type="button" onclick="runInventory()">Inspect checkpoint</button>
 <button id="cuda-run" type="button" onclick="runCudaSmoke()">Run CUDA smoke test</button>
 </section>
+<section class="panel" id="video-preview">
+<strong>Test 3 · Pre-generated video 2× preview</strong>
+<p class="note">Processes the first up to 25 frames (at least 9), center-fits to a maximum 512-pixel input side, runs VAE encode → per-channel un-normalize → 2× latent upscale → normalize → VAE decode. Audio packets are copied without re-encoding when present. All processing stays in memory.</p>
+<input id="source-video" type="file" accept="video/*">
+<button id="video-run" type="button" onclick="runVideoPreview()">Run 2× video preview</button>
+<button id="video-download" type="button" hidden onclick="downloadVideoPreview()">Download upscaled MP4</button>
+</section>
 <section class="panel">
 <strong>Report</strong>
 <pre id="report">Ready · run Test 1 to verify the local checkpoint and its tensor schema.</pre>
@@ -71,6 +86,28 @@ async function runCudaSmoke(){
   }catch(error){
     report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-CUDA-SMOKE-001',result:'ERROR',error:String(error)},null,2);
   }finally{button.disabled=false;}
+}
+async function runVideoPreview(){
+  const button=document.getElementById('video-run'), report=document.getElementById('report');
+  const file=document.getElementById('source-video').files[0];
+  const download=document.getElementById('video-download');
+  download.hidden=true;
+  if(!file){report.textContent='Select a short source video first.';return;}
+  button.disabled=true;report.textContent='Encoding, upscaling and decoding the preview…';
+  try{
+    const body=new FormData();body.append('video',file);
+    const response=await fetch('/api/test/upscaler-video-preview',{method:'POST',body});
+    const data=await response.json();report.textContent=JSON.stringify(data,null,2);
+    download.hidden=data.result!=='PASS';
+  }catch(error){
+    report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-VIDEO-001',result:'ERROR',error:String(error)},null,2);
+  }finally{button.disabled=false;}
+}
+async function downloadVideoPreview(){
+  const response=await fetch('/api/test/upscaler-video-download');
+  if(!response.ok){document.getElementById('report').textContent='Preview download is no longer available. Run Test 3 again.';return;}
+  const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
+  link.href=url;link.download='ltx23-spatial-upscale-2x-preview.mp4';link.click();URL.revokeObjectURL(url);
 }
 </script>
 </body></html>
@@ -292,6 +329,279 @@ def inspect_upscaler_checkpoint():
         report["error"] = f"{type(exc).__name__}: {exc}"
     report["total_seconds"] = round(time.perf_counter() - started, 3)
     return jsonify(report)
+
+
+def _run_spatial_video_preview(video_bytes: bytes):
+    """In-memory, short-clip LTX VAE → normalized latent upscaler → VAE preview."""
+    global LAST_VIDEO_OUTPUT
+    started = time.perf_counter()
+    report = {
+        "test_id": "LTX23-SPATIAL-UPSCALER-VIDEO-001",
+        "result": "FAIL",
+        "checkpoint": UPSCALE_CHECKPOINT.name,
+        "video_vae": VIDEO_VAE_CHECKPOINT.name,
+        "max_source_frames": 25,
+        "max_input_side": 512,
+        "normalization": "VAE un_normalize -> upscaler -> VAE normalize",
+        "audio_mode": "packet copy; no audio re-encoding",
+        "disk_writes": 0,
+        "production_files_modified": False,
+    }
+    vae = None
+    upscaler = None
+    try:
+        import av
+        import numpy as np
+        import torch
+        from PIL import Image, ImageOps
+        from standalone_video_vae.runtime import StandaloneVideoVAE
+
+        if not UPSCALE_CHECKPOINT.is_file():
+            raise FileNotFoundError(f"Spatial upscaler checkpoint not found: {UPSCALE_CHECKPOINT}")
+        if not VIDEO_VAE_CHECKPOINT.is_file():
+            raise FileNotFoundError(f"Video VAE checkpoint not found: {VIDEO_VAE_CHECKPOINT}")
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is unavailable; CPU fallback is disabled.")
+        device = torch.device("cuda:0")
+        free_before, total_vram = torch.cuda.mem_get_info(device)
+        report["gpu_name"] = torch.cuda.get_device_name(device)
+        report["vram_free_before_mb"] = round(free_before / 1024**2, 1)
+        report["vram_total_mb"] = round(total_vram / 1024**2, 1)
+        if free_before < 1500 * 1024**2:
+            raise RuntimeError("At least 1500 MB free VRAM is required before starting Test 3.")
+        torch.cuda.reset_peak_memory_stats(device)
+
+        source_io = io.BytesIO(video_bytes)
+        with av.open(source_io, mode="r") as input_container:
+            if not input_container.streams.video:
+                raise ValueError("The uploaded file contains no video stream.")
+            video_stream = input_container.streams.video[0]
+            source_width = int(video_stream.codec_context.width)
+            source_height = int(video_stream.codec_context.height)
+            frame_rate = Fraction(video_stream.average_rate or Fraction(24, 1))
+            decoded_frames = []
+            for frame in input_container.decode(video_stream):
+                decoded_frames.append(frame.to_ndarray(format="rgb24"))
+                if len(decoded_frames) >= 25:
+                    break
+            audio_present = bool(input_container.streams.audio)
+        valid_count = 1 + ((len(decoded_frames) - 1) // 8) * 8 if decoded_frames else 0
+        if valid_count < 9:
+            raise ValueError("The source video must contain at least 9 decodable frames.")
+        decoded_frames = decoded_frames[:valid_count]
+
+        scale = min(1.0, 512.0 / max(source_width, source_height))
+        target_width = max(64, int(source_width * scale) // 32 * 32)
+        target_height = max(64, int(source_height * scale) // 32 * 32)
+        prepared = []
+        for frame in decoded_frames:
+            image = Image.fromarray(frame, mode="RGB")
+            image = ImageOps.fit(
+                image, (target_width, target_height),
+                method=Image.Resampling.LANCZOS, centering=(0.5, 0.5)
+            )
+            prepared.append(np.asarray(image, dtype=np.uint8))
+        pixels = torch.from_numpy(np.stack(prepared)).to(dtype=torch.float32)
+        pixels = pixels.permute(3, 0, 1, 2).unsqueeze(0).div_(255.0)
+        pixels = pixels.mul_(2.0).sub_(1.0)
+        del prepared, decoded_frames
+
+        report.update({
+            "audio_present": audio_present,
+            "source_resolution": [source_width, source_height],
+            "vae_input_resolution": [target_width, target_height],
+            "frames_processed": valid_count,
+            "frame_rate": f"{frame_rate.numerator}/{frame_rate.denominator}",
+        })
+
+        vae = StandaloneVideoVAE(
+            str(VIDEO_VAE_CHECKPOINT),
+            allow_tiled_fallback=False,
+            cpu_storage_dtype=torch.bfloat16,
+        )
+        encoder = vae.model.encoder
+        try:
+            encoder.to(device=device, dtype=vae.dtype)
+            with torch.inference_mode():
+                encoded = vae.model.encode(pixels.to(dtype=vae.dtype), device=device)
+            latent_normalized = encoded.to(device="cpu", dtype=torch.float32)
+        finally:
+            encoder.to(device="cpu", dtype=vae.cpu_storage_dtype)
+            torch.cuda.empty_cache()
+        del pixels, encoded
+
+        if latent_normalized.ndim != 5 or latent_normalized.shape[1] != 128:
+            raise RuntimeError(f"Unexpected VAE latent shape: {tuple(latent_normalized.shape)}")
+        if not bool(torch.isfinite(latent_normalized).all().item()):
+            raise RuntimeError("VAE encoder produced NaN or Inf.")
+        report["latent_input_shape"] = list(latent_normalized.shape)
+
+        latent_raw = vae.model.per_channel_statistics.un_normalize(latent_normalized)
+        previous_dtype = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(torch.float16)
+            with torch.device("meta"):
+                upscaler = _LTXSpatialUpscaler()
+        finally:
+            torch.set_default_dtype(previous_dtype)
+        upscaler = upscaler.to_empty(device=device).eval()
+        model_state = upscaler.state_dict()
+        loaded = 0
+        with safe_open(str(UPSCALE_CHECKPOINT), framework="pt", device="cpu") as checkpoint:
+            checkpoint_keys = set(checkpoint.keys())
+            model_keys = set(model_state.keys())
+            if checkpoint_keys != model_keys:
+                raise RuntimeError("Upscaler checkpoint tensor names do not match the verified model architecture.")
+            with torch.no_grad():
+                for name, target in model_state.items():
+                    source = checkpoint.get_tensor(name)
+                    if tuple(source.shape) != tuple(target.shape):
+                        raise RuntimeError(f"Upscaler tensor shape mismatch: {name}")
+                    target.copy_(source.to(device=device, dtype=torch.float16))
+                    loaded += 1
+                    del source
+        del model_state
+        if loaded != 72:
+            raise RuntimeError(f"Expected 72 upscaler tensors, loaded {loaded}.")
+        with torch.inference_mode():
+            upscaled_raw = upscaler(latent_raw.to(device=device, dtype=torch.float16))
+        torch.cuda.synchronize(device)
+        upscaled_raw = upscaled_raw.to(device="cpu", dtype=torch.float32)
+        del upscaler, latent_raw
+        upscaler = None
+        torch.cuda.empty_cache()
+
+        latent_upscaled = vae.model.per_channel_statistics.normalize(upscaled_raw)
+        del upscaled_raw, latent_normalized
+        expected_spatial = [target_height // 16, target_width // 16]
+        if list(latent_upscaled.shape[-2:]) != expected_spatial:
+            raise RuntimeError(
+                f"Unexpected 2x latent size {list(latent_upscaled.shape[-2:])}; expected {expected_spatial}."
+            )
+        report["latent_output_shape"] = list(latent_upscaled.shape)
+        with torch.inference_mode():
+            decoded = vae.decode(latent_upscaled)
+        if decoded.ndim != 5 or decoded.shape[0] != 1 or decoded.shape[-1] != 3:
+            raise RuntimeError(f"Unexpected decoded video shape: {tuple(decoded.shape)}")
+        if not bool(torch.isfinite(decoded).all().item()):
+            raise RuntimeError("VAE decoder produced NaN or Inf.")
+        output_frames = decoded[0].clamp(0.0, 1.0).mul(255.0).round().to(torch.uint8).numpy()
+        output_height, output_width = output_frames.shape[1:3]
+        report["decoded_video_shape"] = list(decoded.shape)
+        report["output_resolution"] = [output_width, output_height]
+        del decoded, latent_upscaled
+        vae.close()
+        vae = None
+        torch.cuda.empty_cache()
+
+        output_buffer = io.BytesIO()
+        output_container = av.open(output_buffer, mode="w", format="mp4")
+        video_out = output_container.add_stream("libx264", rate=frame_rate)
+        video_out.width = output_width
+        video_out.height = output_height
+        video_out.pix_fmt = "yuv420p"
+        video_out.options = {"crf": "18", "preset": "ultrafast"}
+        video_time_base = Fraction(frame_rate.denominator, frame_rate.numerator)
+        video_out.time_base = video_time_base
+        packet_items = []
+        for index, array in enumerate(output_frames):
+            video_frame = av.VideoFrame.from_ndarray(array, format="rgb24")
+            video_frame.pts = index
+            video_frame.time_base = video_time_base
+            for packet in video_out.encode(video_frame):
+                stamp = packet.dts if packet.dts is not None else packet.pts
+                packet_items.append((float(stamp * packet.time_base), packet))
+        for packet in video_out.encode(None):
+            stamp = packet.dts if packet.dts is not None else packet.pts
+            packet_items.append((float(stamp * packet.time_base), packet))
+        del output_frames
+
+        audio_codec = None
+        audio_copy_count = 0
+        if audio_present:
+            with av.open(io.BytesIO(video_bytes), mode="r") as audio_container:
+                audio_in = audio_container.streams.audio[0]
+                audio_codec = audio_in.codec_context.name
+                audio_out = output_container.add_stream_from_template(audio_in)
+                audio_start = audio_in.start_time or 0
+                clip_duration = Fraction(valid_count, 1) / frame_rate
+                for packet in audio_container.demux(audio_in):
+                    if packet.size <= 0:
+                        continue
+                    packet_tb = packet.time_base or audio_in.time_base
+                    stamp_pts = packet.pts
+                    stamp_dts = packet.dts
+                    if stamp_pts is not None and (stamp_pts - audio_start) * packet_tb >= clip_duration:
+                        continue
+                    if stamp_pts is not None:
+                        packet.pts = stamp_pts - audio_start
+                    if stamp_dts is not None:
+                        packet.dts = stamp_dts - audio_start
+                    packet.stream = audio_out
+                    stamp = packet.dts if packet.dts is not None else packet.pts
+                    packet_items.append((float(stamp * packet_tb) if stamp is not None else 0.0, packet))
+                    audio_copy_count += 1
+
+        for _, packet in sorted(packet_items, key=lambda item: item[0]):
+            output_container.mux(packet)
+        output_container.close()
+        LAST_VIDEO_OUTPUT = output_buffer.getvalue()
+        if not LAST_VIDEO_OUTPUT:
+            raise RuntimeError("MP4 encoder returned an empty output.")
+        report.update({
+            "result": "PASS",
+            "upscaler_tensors_loaded": loaded,
+            "audio_preserved": bool(audio_present and audio_copy_count > 0),
+            "audio_codec": audio_codec,
+            "audio_packets_copied": audio_copy_count,
+            "output_size_mb": round(len(LAST_VIDEO_OUTPUT) / 1024**2, 2),
+            "vram_peak_mb": round(torch.cuda.max_memory_allocated(device) / 1024**2, 1),
+        })
+    except Exception as exc:
+        LAST_VIDEO_OUTPUT = None
+        report["error"] = f"{type(exc).__name__}: {exc}"
+        try:
+            import torch
+            if torch.cuda.is_available():
+                report["vram_peak_mb"] = round(torch.cuda.max_memory_allocated() / 1024**2, 1)
+        except Exception:
+            pass
+    finally:
+        if upscaler is not None:
+            del upscaler
+        if vae is not None:
+            vae.close()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+    report["total_seconds"] = round(time.perf_counter() - started, 3)
+    return report
+
+
+@app.post("/api/test/upscaler-video-preview")
+def test_upscaler_video_preview():
+    upload = request.files.get("video")
+    if upload is None or not upload.filename:
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-VIDEO-001", "result": "FAIL", "error": "Select a source video."}), 400
+    payload = upload.read()
+    if not payload:
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-VIDEO-001", "result": "FAIL", "error": "Uploaded video is empty."}), 400
+    return jsonify(_run_spatial_video_preview(payload))
+
+
+@app.get("/api/test/upscaler-video-download")
+def download_upscaled_video_preview():
+    if not LAST_VIDEO_OUTPUT:
+        return jsonify({"error": "No completed preview is available."}), 404
+    return send_file(
+        io.BytesIO(LAST_VIDEO_OUTPUT),
+        mimetype="video/mp4",
+        as_attachment=True,
+        download_name="ltx23-spatial-upscale-2x-preview.mp4",
+    )
 
 
 if __name__ == "__main__":
