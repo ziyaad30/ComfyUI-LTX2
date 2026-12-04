@@ -72,8 +72,8 @@ def _capture_gemma_features(prompt: str, gemma_path: str, gpu_layers: int) -> to
         # flatten the 49 hidden layers to the V2 aggregate input width.
         hidden = torch.from_numpy(states).to(dtype=torch.bfloat16).unsqueeze(0)
         del states
-        variance = torch.mean(hidden.float().square(), dim=-1, keepdim=True)
-        normalized = hidden * torch.rsqrt(variance.to(hidden.dtype) + 1e-6)
+        variance = torch.mean(hidden.square(), dim=-1, keepdim=True)
+        normalized = hidden * torch.rsqrt(variance + 1e-6)
         features = normalized.reshape(1, n_tokens.value, FEATURE_WIDTH).contiguous()
         if not torch.isfinite(features).all():
             raise RuntimeError("V2 Gemma feature preparation produced NaN or Inf")
