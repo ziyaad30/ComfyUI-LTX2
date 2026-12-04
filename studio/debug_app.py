@@ -228,7 +228,9 @@ def _inspect_gguf_connector_schema(path: Path) -> dict:
         for block_index in range(8):
             tensors = block_data.get(block_index, {})
             shape_errors = []
-            if set(tensors) != set(expected_suffixes):
+            missing_keys = sorted(set(expected_suffixes) - set(tensors))
+            unexpected_keys = sorted(set(tensors) - set(expected_suffixes))
+            if missing_keys or unexpected_keys:
                 shape_errors.append("tensor_key_set")
             for suffix, expected_shape in expected_suffixes.items():
                 tensor = tensors.get(suffix)
@@ -245,6 +247,9 @@ def _inspect_gguf_connector_schema(path: Path) -> dict:
                 "tensor_count": len(tensors),
                 "shape_schema_ok": block_ok,
                 **({"shape_errors": shape_errors[:4]} if shape_errors else {}),
+                **({"missing_keys": missing_keys[:8]} if missing_keys else {}),
+                **({"unexpected_keys": unexpected_keys[:8]} if unexpected_keys else {}),
+                **({"actual_keys_sample": sorted(tensors)[:8]} if missing_keys or unexpected_keys else {}),
             })
         results[group] = {
             "width": width,
