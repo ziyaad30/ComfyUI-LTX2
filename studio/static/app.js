@@ -111,7 +111,7 @@ function resetETA() {
 }
 
 function updateETA(progress) {
-  const isSamplerProgress = /^\\d+\\/48$/.test(String(progress.block || ""));
+  const isSamplerProgress = /^\d+\/48$/.test(String(progress.block || ""));
   if (isSamplerProgress) {
     const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
     if (etaSamplingStartedAt === null) etaSamplingStartedAt = performance.now();
