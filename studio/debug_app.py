@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import struct
+import sys
+import threading
 import time
 from fractions import Fraction
 from pathlib import Path
+from types import ModuleType
 
 from flask import Flask, jsonify, render_template_string, request, send_file
 import torch
@@ -59,7 +63,13 @@ button:disabled{opacity:.55;cursor:wait}
 <strong>Test 3 · Pre-generated video 2× preview</strong>
 <p class="note">Processes the first up to 25 frames (at least 9), center-fits to a maximum 512-pixel input side, runs VAE encode → per-channel un-normalize → 2× latent upscale → normalize → VAE decode. Audio packets are copied without re-encoding when present. All processing stays in memory.</p>
 <input id="source-video" type="file" accept="video/*">
-<button id="video-run" type="button" onclick="runVideoPreview()">Run 2× video preview</button>
+<button id="video-run" type="button" onclick="runVideoPreview()">Run 2× video preview (upscale only)</button>
+<div style="margin-top:12px">
+  <label for="refinement-prompt"><strong>Test 4 · Refinement prompt</strong></label>
+  <p class="note">Describe the visible content of the source video. The distilled LTX-2.3 GGUF will run a separate 3-step high-resolution refinement pass after the 2× latent upscaler.</p>
+  <textarea id="refinement-prompt" rows="3" style="box-sizing:border-box;width:100%;margin:6px 0 10px;padding:10px;border-radius:8px;background:#0d1117;color:#e8edf5;border:1px solid #303a49" placeholder="Describe the people, objects, action and scene in the video"></textarea>
+  <button id="refine-run" type="button" onclick="runVideoRefinement()">Run 2× + sampler refinement</button>
+</div>
 <button id="video-download" type="button" hidden onclick="downloadVideoPreview()">Download upscaled MP4</button>
 </section>
 <section class="panel" id="video-comparison" hidden>
@@ -134,6 +144,29 @@ async function runVideoPreview(){
     }
   }catch(error){
     report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-VIDEO-001',result:'ERROR',error:String(error)},null,2);
+  }finally{button.disabled=false;}
+}
+async function runVideoRefinement(){
+  const button=document.getElementById('refine-run'), report=document.getElementById('report');
+  const file=document.getElementById('source-video').files[0];
+  const prompt=document.getElementById('refinement-prompt').value.trim();
+  const download=document.getElementById('video-download');
+  download.hidden=true;document.getElementById('video-comparison').hidden=true;
+  if(!file){report.textContent='Select a source video first.';return;}
+  if(!prompt){report.textContent='Enter a prompt describing the source video before refinement.';return;}
+  button.disabled=true;report.textContent='Running VAE encode, 2× latent upscaler and LTX-2.3 high-resolution sampler refinement…';
+  try{
+    const body=new FormData();body.append('video',file);body.append('prompt',prompt);
+    const response=await fetch('/api/test/upscaler-video-refine',{method:'POST',body});
+    const data=await response.json();report.textContent=JSON.stringify(data,null,2);
+    download.hidden=data.result!=='PASS';
+    if(data.result==='PASS'){
+      const previewResponse=await fetch('/api/test/upscaler-video-download');
+      if(!previewResponse.ok)throw new Error('The refined preview could not be loaded.');
+      showVideoComparison(file,await previewResponse.blob());
+    }
+  }catch(error){
+    report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-REFINEMENT-001',result:'ERROR',error:String(error)},null,2);
   }finally{button.disabled=false;}
 }
 async function downloadVideoPreview(){
@@ -365,12 +398,214 @@ def inspect_upscaler_checkpoint():
     return jsonify(report)
 
 
-def _run_spatial_video_preview(video_bytes: bytes):
-    """In-memory, short-clip LTX VAE → normalized latent upscaler → VAE preview."""
+STAGE_2_SIGMAS = (0.909375, 0.725, 0.421875, 0.0)
+_REFINEMENT_LOCK = threading.Lock()
+
+
+def _load_refinement_settings():
+    settings = {
+        "gguf_path": r"C:\Users\User\PycharmProjects\pythonProject\models\diffusion_models\ltx-2.3-22b-distilled-1.1-Q3_K_S.gguf",
+        "gemma_model_path": r"C:\Users\User\PycharmProjects\pythonProject\models\clip\gemma-3-12b-it-Q3_K_S.gguf",
+        "connector_path": r"C:\Users\User\PycharmProjects\pythonProject\models\clip\ltx-2.3-22b-distilled_embeddings_connectors.safetensors",
+        "audio_vae_path": r"C:\Users\User\PycharmProjects\pythonProject\models\vae\ltx-2.3-22b-distilled_audio_vae.safetensors",
+    }
+    settings_path = Path(__file__).resolve().parent / "beta_settings.json"
+    if settings_path.is_file():
+        try:
+            saved = json.loads(settings_path.read_text(encoding="utf-8"))
+            for key in settings:
+                value = saved.get(key) if isinstance(saved, dict) else None
+                if value and str(value).strip():
+                    settings[key] = str(value).strip()
+        except (OSError, json.JSONDecodeError):
+            raise RuntimeError("Could not read studio/beta_settings.json for refinement model paths.")
+    for key, value in settings.items():
+        if not Path(value).expanduser().is_file():
+            raise FileNotFoundError(f"Refinement {key} not found: {value}")
+    return settings
+
+
+def _configure_refinement_imports():
+    package_name = "_ltx2_studio_core"
+    if package_name not in sys.modules:
+        package = ModuleType(package_name)
+        package.__path__ = [str(Path(__file__).resolve().parents[1])]
+        package.__package__ = package_name
+        sys.modules[package_name] = package
+
+
+def _encode_source_audio_latent(video_bytes, frame_count, frame_rate, audio_present, audio_vae_path):
+    import av
+    import numpy as np
+    import torch
+    from studio.standalone_audio_vae.runtime import StandaloneAudioVAE
+
+    audio_vae = StandaloneAudioVAE(audio_vae_path, device="cuda")
+    try:
+        latent_count = audio_vae.num_of_latents_from_frames(frame_count, float(frame_rate))
+        if audio_present:
+            pieces = []
+            with av.open(io.BytesIO(video_bytes), mode="r") as container:
+                stream = container.streams.audio[0]
+                resampler = av.AudioResampler(format="fltp", layout="stereo", rate=44100)
+                for frame in container.decode(stream):
+                    converted_frames = resampler.resample(frame) or []
+                    for converted in converted_frames:
+                        array = converted.to_ndarray()
+                        if array.ndim == 1:
+                            array = array.reshape(1, -1)
+                        pieces.append(array.astype(np.float32, copy=False))
+                try:
+                    for converted in (resampler.resample(None) or []):
+                        array = converted.to_ndarray()
+                        if array.ndim == 1:
+                            array = array.reshape(1, -1)
+                        pieces.append(array.astype(np.float32, copy=False))
+                except (TypeError, ValueError):
+                    pass
+            if not pieces:
+                raise RuntimeError("The source audio stream could not be decoded for AV refinement.")
+            waveform = np.concatenate(pieces, axis=1)
+            target_samples = max(1, int(round(frame_count / float(frame_rate) * 44100)))
+            waveform = waveform[:, :target_samples]
+            if waveform.shape[1] < target_samples:
+                waveform = np.pad(waveform, ((0, 0), (0, target_samples - waveform.shape[1])))
+            waveform_tensor = torch.from_numpy(waveform.copy()).unsqueeze(0)
+            encoded = audio_vae.encode(waveform_tensor, sample_rate=44100)
+            if not isinstance(encoded, torch.Tensor):
+                raise RuntimeError("Audio VAE returned an unsupported latent object.")
+            audio_latent = encoded.detach()
+        else:
+            audio_latent = torch.zeros((1, audio_vae.latent_channels, latent_count, audio_vae.latent_frequency_bins), dtype=torch.float32)
+        if audio_latent.ndim != 4 or audio_latent.shape[1] != 8 or audio_latent.shape[-1] != 16:
+            raise RuntimeError(f"Unexpected source audio latent shape: {tuple(audio_latent.shape)}")
+        if audio_latent.shape[2] != latent_count:
+            raise RuntimeError(
+                f"Source audio latent length {audio_latent.shape[2]} does not match video-aligned length {latent_count}."
+            )
+        if not bool(torch.isfinite(audio_latent).all().item()):
+            raise RuntimeError("Source audio latent contains NaN or Inf.")
+        return audio_latent.to(device="cpu", dtype=torch.float32).contiguous()
+    finally:
+        audio_vae.close()
+        del audio_vae
+        torch.cuda.empty_cache()
+
+
+def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame_rate, audio_present, prompt, seed=0):
+    import torch
+
+    settings = _load_refinement_settings()
+    _configure_refinement_imports()
+    from studio.standalone_audio_vae.runtime import StandaloneAudioVAE
+    del StandaloneAudioVAE
+
+    audio_latent = _encode_source_audio_latent(
+        video_bytes, frame_count, frame_rate, audio_present, settings["audio_vae_path"]
+    )
+    package = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.gguf_mmap_v23")
+    runtime_module = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.runtime_model")
+    conditioning_module = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.conditioning_v23")
+    sampler_module = importlib.import_module("_ltx2_studio_core.beta_sampler_v23")
+    gguf_handle = None
+    native_runtime = None
+    sampled_video = None
+    try:
+        gguf_handle = package.LTX23GGUFHandle(settings["gguf_path"])
+        schema = sampler_module.validate_checkpoint_schema(gguf_handle)
+        if schema.get("blocks_ok") != 48:
+            raise RuntimeError("The configured GGUF did not pass the 48-block LTX-2.3 schema check.")
+        runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
+        native_runtime = runtime_module.LTX2NativeRuntime(
+            runtime_model, gguf_handle, "Debug-only LTX-2.3 spatial upscaler stage-2 refinement"
+        )
+        positive = conditioning_module.encode_prompt_v23(
+            prompt=prompt,
+            gemma_path=settings["gemma_model_path"],
+            projection_path=settings["connector_path"],
+            gguf_path=settings["gguf_path"],
+            gpu_layers=15,
+            gguf_reader=gguf_handle.reader,
+        )
+        from studio.standalone_runtime.model_management import collect_runtime_garbage
+        collect_runtime_garbage()
+
+        video_template = {
+            "samples": upscaled_video_latent.detach().to(device="cpu", dtype=torch.float32).contiguous(),
+            "downscale_ratio_spacial": 32,
+        }
+        audio_template = {"samples": audio_latent, "type": "audio"}
+        original_make_noise = sampler_module._make_noise
+        original_sigma_schedule = sampler_module._sigma_schedule
+
+        def stage2_make_noise(video, audio, stage_seed):
+            noisy_video, noisy_audio = original_make_noise(video, audio, stage_seed)
+            clean_video = video["samples"].to(device="cuda", dtype=noisy_video["samples"].dtype)
+            clean_audio = audio["samples"].to(device="cuda", dtype=noisy_audio["samples"].dtype)
+            noisy_video["samples"] = torch.lerp(
+                clean_video.float(), noisy_video["samples"].float(), float(STAGE_2_SIGMAS[0])
+            ).to(dtype=noisy_video["samples"].dtype)
+            noisy_audio["samples"] = torch.lerp(
+                clean_audio.float(), noisy_audio["samples"].float(), float(STAGE_2_SIGMAS[0])
+            ).to(dtype=noisy_audio["samples"].dtype)
+            return noisy_video, noisy_audio
+
+        with _REFINEMENT_LOCK:
+            sampler_module._make_noise = stage2_make_noise
+            sampler_module._sigma_schedule = lambda steps=None: STAGE_2_SIGMAS
+            try:
+                sampled_video, _ = sampler_module.sample_block_swap(
+                    native_model=native_runtime,
+                    positive=positive,
+                    video_template=video_template,
+                    audio_template=audio_template,
+                    frame_rate=float(frame_rate),
+                    seed=int(seed),
+                    causal_temporal_positioning=False,
+                    working_set_trim_interval=15,
+                    steps=3,
+                )
+            finally:
+                sampler_module._make_noise = original_make_noise
+                sampler_module._sigma_schedule = original_sigma_schedule
+
+        result = sampled_video["samples"].detach().to(device="cpu", dtype=torch.float32).contiguous()
+        if tuple(result.shape) != tuple(upscaled_video_latent.shape):
+            raise RuntimeError(
+                f"Refinement changed latent shape from {tuple(upscaled_video_latent.shape)} to {tuple(result.shape)}."
+            )
+        if not bool(torch.isfinite(result).all().item()):
+            raise RuntimeError("Refinement sampler produced NaN or Inf.")
+        return result, {
+            "refinement_model": Path(settings["gguf_path"]).name,
+            "refinement_steps": 3,
+            "refinement_sigma_schedule": list(STAGE_2_SIGMAS),
+            "refinement_initialization": "torch.lerp(clean_latent, gaussian_noise, 0.909375)",
+            "refinement_audio_input": "source audio VAE latent for AV cross-attention; original audio packets are preserved",
+            "refinement_transformer_blocks": 48,
+        }
+    finally:
+        if native_runtime is not None:
+            del native_runtime
+        if gguf_handle is not None:
+            close = getattr(gguf_handle, "close", None)
+            if callable(close):
+                close()
+        del sampled_video
+        try:
+            from studio.standalone_runtime.model_management import collect_runtime_garbage
+            collect_runtime_garbage()
+        except Exception:
+            pass
+        torch.cuda.empty_cache()
+
+
+def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None = None):
+    """In-memory LTX VAE/upscaler preview, optionally followed by isolated sampler refinement."""
     global LAST_VIDEO_OUTPUT
     started = time.perf_counter()
     report = {
-        "test_id": "LTX23-SPATIAL-UPSCALER-VIDEO-001",
+        "test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001" if refinement_prompt else "LTX23-SPATIAL-UPSCALER-VIDEO-001",
         "result": "FAIL",
         "checkpoint": UPSCALE_CHECKPOINT.name,
         "video_vae": VIDEO_VAE_CHECKPOINT.name,
@@ -513,6 +748,29 @@ def _run_spatial_video_preview(video_bytes: bytes):
                 f"Unexpected 2x latent size {list(latent_upscaled.shape[-2:])}; expected {expected_spatial}."
             )
         report["latent_output_shape"] = list(latent_upscaled.shape)
+        if refinement_prompt:
+            if not str(refinement_prompt).strip():
+                raise ValueError("Enter a prompt describing the source video for refinement.")
+            vae.close()
+            vae = None
+            torch.cuda.empty_cache()
+            latent_upscaled, refinement_report = _run_ltx23_refinement(
+                latent_upscaled,
+                video_bytes,
+                valid_count,
+                frame_rate,
+                audio_present,
+                str(refinement_prompt).strip(),
+                seed=0,
+            )
+            report.update(refinement_report)
+            report["refinement_prompt"] = str(refinement_prompt).strip()
+            vae = StandaloneVideoVAE(
+                str(VIDEO_VAE_CHECKPOINT),
+                allow_tiled_fallback=False,
+                cpu_storage_dtype=torch.bfloat16,
+            )
+            torch.cuda.empty_cache()
         with torch.inference_mode():
             decoded = vae.decode(latent_upscaled)
         if decoded.ndim != 5 or decoded.shape[0] != 1 or decoded.shape[-1] != 3:
@@ -628,6 +886,20 @@ def test_upscaler_video_preview():
     if not payload:
         return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-VIDEO-001", "result": "FAIL", "error": "Uploaded video is empty."}), 400
     return jsonify(_run_spatial_video_preview(payload))
+
+
+@app.post("/api/test/upscaler-video-refine")
+def test_upscaler_video_refine():
+    upload = request.files.get("video")
+    prompt = str(request.form.get("prompt", "")).strip()
+    if upload is None or not upload.filename:
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Select a source video."}), 400
+    if not prompt:
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Enter a prompt describing the source video."}), 400
+    payload = upload.read()
+    if not payload:
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Uploaded video is empty."}), 400
+    return jsonify(_run_spatial_video_preview(payload, refinement_prompt=prompt))
 
 
 @app.get("/api/test/upscaler-video-download")
