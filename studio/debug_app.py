@@ -56,6 +56,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="projectionRun" onclick="runBetaProjectionTest()" style="margin:8px 0 0 8px">Test beta V2 projections</button>
 <button id="pipelineRun" onclick="runBetaConditioningPipelineTest()" style="margin:8px 0 0 8px">Test beta conditioning pipeline</button>
 <button id="realPipelineRun" onclick="runBetaRealConditioningPipelineTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 conditioning</button>
+<button id="realRegisterRun" onclick="runBetaRealConditioningRegistersTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 + registers (1024 tokens)</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -171,6 +172,16 @@ async function runBetaConditioningPipelineTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta conditioning pipeline";}
+}
+async function runBetaRealConditioningRegistersTest(){
+ const button=document.getElementById("realRegisterRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running 1024-token registered conditioning…";report.textContent="Capturing Gemma, projecting both modalities, loading actual registers, then running both full 8-block stacks on CPU…";
+ try{const response=await fetch("/api/test/beta-real-conditioning-registers",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test real Gemma → V2 + registers (1024 tokens)";}
 }
 async function runBetaRealConditioningPipelineTest(){
  const button=document.getElementById("realPipelineRun"),report=document.getElementById("report");
@@ -1572,7 +1583,7 @@ def beta_v2_projection_test():
         }), 500
 
 
-def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gemma_path: Path | None = None) -> dict:
+def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gemma_path: Path | None = None, include_registers: bool = False) -> dict:
     if not projection_path.is_file():
         raise FileNotFoundError(f"V2 projection checkpoint not found: {projection_path}")
     if not gguf_path.is_file():
@@ -1679,7 +1690,7 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gem
                 num_attention_heads=cfg["heads"],
                 num_layers=8,
                 positional_embedding_max_pos=(4096,),
-                num_learnable_registers=0,
+                num_learnable_registers=128 if include_registers else 0,
                 apply_gated_attention=True,
                 dtype=torch.float32,
                 device=torch.device("cpu"),
@@ -1712,22 +1723,51 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gem
                     del decoded, source
                 gc.collect()
 
+            register_loaded = False
+            register_finite = True
+            if include_registers:
+                register_name = f"{cfg['prefix']}.learnable_registers"
+                register_tensor = tensor_map.get(register_name)
+                if register_tensor is None:
+                    raise KeyError(f"Missing GGUF connector register tensor: {register_name}")
+                register_shape = tuple(reversed([int(v) for v in register_tensor.shape]))
+                if register_shape != (128, cfg["width"]):
+                    raise ValueError(f"GGUF register shape mismatch: {register_name}")
+                register_decoded = dequantize(register_tensor.data, register_tensor.tensor_type)
+                if int(register_decoded.size) != 128 * cfg["width"] or not np.isfinite(register_decoded).all():
+                    raise ValueError(f"Invalid GGUF register payload: {register_name}")
+                register_values = np.asarray(register_decoded).reshape(register_shape).copy()
+                with torch.no_grad():
+                    connector.learnable_registers.copy_(
+                        torch.from_numpy(register_values).to(dtype=connector.learnable_registers.dtype)
+                    )
+                register_finite = bool(torch.isfinite(connector.learnable_registers).all().item())
+                register_loaded = True
+                quantization_types[getattr(register_tensor.tensor_type, "name", str(register_tensor.tensor_type))] += 1
+                del register_decoded, register_values
+                gc.collect()
+
             connector_input = projected.to(dtype=torch.float32)
             with torch.inference_mode():
-                conditioned, _ = connector(connector_input)
+                conditioned, returned_mask = connector(connector_input)
+            expected_tokens = max(1024, tokens) if include_registers else tokens
             connector_ok = (
                 loaded == 128
-                and tuple(conditioned.shape) == (batch, tokens, cfg["width"])
+                and (register_loaded and register_finite if include_registers else True)
+                and tuple(conditioned.shape) == (batch, expected_tokens, cfg["width"])
                 and bool(torch.isfinite(conditioned).all().item())
+                and (returned_mask is None)
             )
             reports[modality] = {
                 "projection_output_shape": list(projected.shape),
                 "connector_blocks_loaded": 8,
                 "connector_parameters_loaded": loaded,
+                "register_loaded": register_loaded,
+                "register_finite": register_finite,
                 "connector_input_shape": list(connector_input.shape),
                 "conditioned_output_shape": list(conditioned.shape),
-                "projection_finite": projection_ok,
                 "conditioned_output_finite": bool(torch.isfinite(conditioned).all().item()),
+                "projection_finite": projection_ok,
                 "pipeline_ok": connector_ok,
             }
             del projected, connector_input, conditioned, connector
@@ -1744,7 +1784,8 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gem
         "feature_shape": [batch, tokens, 188160],
         "quantization_types": dict(sorted(quantization_types.items())),
         "memory_mode": "CPU BF16 aggregate projection; CPU FP32 beta connector; actual V2 projection safetensors and actual GGUF connector tensors; modalities sequential; no CUDA",
-        "scope": "Use actual Gemma 49-layer capture when a Gemma path is supplied, then execute actual V2 modality projections and all eight actual GGUF connector blocks. The default legacy route retains synthetic input; the real-Gemma route excludes register expansion and full 1024-token attention.",
+        "register_expansion_enabled": include_registers,
+        "scope": "Use actual Gemma 49-layer capture when a Gemma path is supplied, then execute actual V2 modality projections and all eight actual GGUF connector blocks. When enabled, load each actual 128-register GGUF tensor and run the connector at its 1024-token expanded length. The default route retains synthetic input and excludes register expansion.",
         "pipeline_ok": all(item["pipeline_ok"] for item in reports.values()),
     }
 
@@ -1772,6 +1813,39 @@ def beta_real_conditioning_pipeline_test():
         log.error("Beta real conditioning pipeline failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-REAL-CONDITIONING-PIPELINE-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+@app.post("/api/test/beta-real-conditioning-registers")
+def beta_real_conditioning_registers_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        gemma_value = str(payload.get("gemma_path", DEFAULT_GEMMA)).strip()
+        if not gemma_value:
+            raise ValueError("Gemma GGUF path is required")
+        projection_path = Path(str(payload.get("connector_path", DEFAULT_CONNECTOR))).expanduser()
+        gguf_path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _test_beta_conditioning_pipeline(
+            projection_path, gguf_path, Path(gemma_value).expanduser(), include_registers=True
+        )
+        return jsonify({
+            "test_id": "LTX23-BETA-REAL-CONDITIONING-REGISTERS-001",
+            "result": "PASS" if report["pipeline_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta real conditioning with registers failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-REAL-CONDITIONING-REGISTERS-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
