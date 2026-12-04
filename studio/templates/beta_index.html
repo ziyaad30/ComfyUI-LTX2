@@ -12,7 +12,7 @@
       <div class="brand-mark">L</div>
       <div>
         <div class="brand-title">LTX-2.3 Studio <span class="beta-tag">BETA</span></div>
-        <div class="brand-subtitle">ISOLATED V2 GENERATION · TEXT TO VIDEO</div>
+        <div class="brand-subtitle">LTX-2.3 DISTILLED · V2 GEMMA · 48-BLOCK AV · CUDA ONLY</div>
       </div>
       <div class="topbar-spacer"></div>
       <div id="system-monitor" class="system-monitor" aria-label="Live hardware usage">
@@ -45,8 +45,8 @@
         <div class="settings-grid">
           <div class="field">
             <label for="steps">Sampling steps</label>
-            <input id="steps" type="number" min="1" max="50" step="1" value="8">
-            <span class="field-hint">Distilled models: typically 4–8 steps. Adjustable.</span>
+            <input id="steps" type="number" min="4" max="8" step="1" value="8">
+            <span class="field-hint">Distilled GGUF only · validated range 4–8 steps. Dev GGUF is not supported by this beta sampler.</span>
           </div>
           <div class="field">
             <label for="duration">Duration (seconds)</label>
@@ -82,6 +82,7 @@
           <button id="cancel" class="cancel-button" disabled>Stop generation</button>
         </div>
         <p id="engine-message" class="helper-text">Checking inference engine...</p>
+        <p class="helper-text">Validated locally: real 49-layer Gemma V2 conditioning, CUDA aggregate projections and connectors, all 48 AV transformer blocks, and both VAE decoders. The end-to-end diagnostic used tiny synthetic latents; this Generate action is the first actual prompt-to-video quality run.</p>
       </section>
       </div>
 
