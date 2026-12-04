@@ -66,6 +66,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <p class="note">Builds both standalone VAE architectures on PyTorch meta device and compares every checkpoint tensor key and shape. No tensor payloads, CUDA allocation, disk writes, or production changes.</p>
 <button id="betaVaeRun" onclick="runBetaVaeSchemaTest()">Validate LTX-2.3 beta VAE schemas</button>
 <button id="betaVaePayloadRun" onclick="runBetaVaePayloadTest()" style="margin:8px 0 0">Read and validate VAE payloads</button>
+<button id="betaVaeLoadRun" onclick="runBetaVaeLoadTest()" style="margin:8px 0 0">Test beta VAE weight loading</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -234,6 +235,16 @@ async function runBetaVaeSchemaTest(){
  finally{button.disabled=false;button.textContent="Validate LTX-2.3 beta VAE schemas";}
 }
 async function runBetaVaePayloadTest(){
+async function runBetaVaeLoadTest(){
+ const button=document.getElementById("betaVaeLoadRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Loading beta VAE weights…";report.textContent="Loading actual video/audio checkpoint tensors into CPU beta model graphs one modality at a time…";
+ try{
+  const response=await fetch("/api/test/beta-vae-load",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
+  const data=await response.json();fullReport=JSON.stringify(data,null,2);report.textContent=fullReport;
+ }catch(error){fullReport=JSON.stringify({result:"FAIL",error:String(error)},null,2);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta VAE weight loading";}
+}
+
  const button=document.getElementById("betaVaePayloadRun"),report=document.getElementById("report");
  button.disabled=true;button.textContent="Reading VAE payloads…";report.textContent="Reading every safetensors tensor one at a time on CPU and checking finite values…";
  try{
@@ -2214,6 +2225,103 @@ def beta_vae_payload_test():
         log.error("Beta VAE payload test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-VAE-PAYLOAD-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+def _test_beta_vae_weight_load(video_path: Path, audio_path: Path) -> dict:
+    import gc
+    import json
+    import torch
+    from safetensors import safe_open
+    from standalone_video_vae.causal_video_autoencoder import VideoVAE
+    from standalone_audio_vae.audio_vae import AudioVAE
+
+    results = {}
+    for modality, path in (("video", video_path), ("audio", audio_path)):
+        if not path.is_file():
+            raise FileNotFoundError(f"{modality} VAE checkpoint not found: {path}")
+
+        with safe_open(str(path), framework="pt", device="cpu") as checkpoint:
+            metadata = checkpoint.metadata() or {}
+            if modality == "video":
+                raw_config = metadata.get("config")
+                if not raw_config:
+                    raise ValueError("Video VAE checkpoint is missing config metadata")
+                root = json.loads(raw_config)
+                config = root.get("vae", root)
+                with torch.device("meta"):
+                    model = VideoVAE(version=2, config=config)
+                source_keys = {key: key for key in checkpoint.keys()}
+            else:
+                if not metadata.get("config"):
+                    raise ValueError("Audio VAE checkpoint is missing config metadata")
+                with torch.device("meta"):
+                    model = AudioVAE(metadata)
+                source_keys = {}
+                for key in checkpoint.keys():
+                    if key.startswith("audio_vae."):
+                        source_keys["autoencoder." + key[len("audio_vae."):]] = key
+                    elif key.startswith("vocoder."):
+                        source_keys[key] = key
+
+            expected = model.state_dict()
+            if set(expected) != set(source_keys):
+                raise ValueError(f"{modality} VAE state mapping changed after schema validation")
+            state = {target: checkpoint.get_tensor(source) for target, source in source_keys.items()}
+            incompatible = model.load_state_dict(state, strict=True, assign=True)
+            if incompatible.missing_keys or incompatible.unexpected_keys:
+                raise ValueError(f"{modality} VAE strict load reported incompatible keys")
+
+            loaded = model.state_dict()
+            meta_count = sum(1 for tensor in loaded.values() if tensor.is_meta)
+            non_cpu_count = sum(1 for tensor in loaded.values() if tensor.device.type != "cpu")
+            tensor_count = len(loaded)
+            del state, expected
+            results[modality] = {
+                "checkpoint_tensor_count": len(source_keys),
+                "loaded_tensor_count": tensor_count,
+                "meta_tensor_count": meta_count,
+                "non_cpu_tensor_count": non_cpu_count,
+                "weights_loaded": tensor_count == len(source_keys) and meta_count == 0 and non_cpu_count == 0,
+            }
+            del loaded, model
+        gc.collect()
+
+    return {
+        "modalities": results,
+        "weights_loaded": all(item["weights_loaded"] for item in results.values()),
+        "memory_mode": "Actual safetensors tensors assigned to beta model graphs on CPU; one modality at a time; no CUDA",
+        "scope": "Strictly loads every actual video/audio VAE checkpoint tensor into the matching beta model state dict. Does not run encode/decode.",
+    }
+
+
+@app.post("/api/test/beta-vae-load")
+def beta_vae_weight_load_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        video_path = Path(str(payload.get("video_vae_path", "")).strip()).expanduser()
+        audio_path = Path(str(payload.get("audio_vae_path", "")).strip()).expanduser()
+        if not str(video_path) or not str(audio_path):
+            raise ValueError("Both beta VAE checkpoint paths are required")
+        report = _test_beta_vae_weight_load(video_path, audio_path)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-WEIGHT-LOAD-001",
+            "result": "PASS" if report["weights_loaded"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta VAE weight load test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-WEIGHT-LOAD-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
