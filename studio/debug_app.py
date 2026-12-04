@@ -658,23 +658,63 @@ def _stage2_sigma_schedule(steps):
     return tuple(values)
 
 
-def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes, frame_count, frame_rate, audio_present, prompt, steps=3, seed=0):
+def _prepare_ltx23_conditioning(prompt):
+    """Run Gemma and connector conditioning before loading either VAE or sampler."""
     import torch
 
     settings = _load_refinement_settings()
+    _configure_refinement_imports()
+    package = _refinement_module("studio.beta_runtime.gguf_mmap_v23")
+    conditioning_module = _refinement_module("studio.beta_runtime.conditioning_v23")
+    gguf_handle = None
+    try:
+        _set_video_progress("Gemma prompt encoding", 12, "Loading Gemma first and encoding the refinement prompt.")
+        gguf_handle = package.LTX23GGUFHandle(settings["gguf_path"])
+        positive = conditioning_module.encode_prompt_v23(
+            prompt=prompt,
+            gemma_path=settings["gemma_model_path"],
+            projection_path=settings["connector_path"],
+            gguf_path=settings["gguf_path"],
+            gpu_layers=15,
+            gguf_reader=gguf_handle.reader,
+        )
+        # Keep the compact AV context in host RAM during VAE work; release its
+        # CUDA allocation before the video VAE is loaded.
+        positive_cpu = []
+        for context, metadata in positive:
+            cpu_metadata = {
+                key: value.detach().to(device="cpu") if isinstance(value, torch.Tensor) else value
+                for key, value in metadata.items()
+            }
+            positive_cpu.append([context.detach().to(device="cpu"), cpu_metadata])
+        del positive
+        torch.cuda.empty_cache()
+        return settings, positive_cpu
+    finally:
+        if gguf_handle is not None:
+            close = getattr(gguf_handle, "close", None)
+            if callable(close):
+                close()
+        del gguf_handle
+        torch.cuda.empty_cache()
+
+
+def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes, frame_count, frame_rate, audio_present, settings, positive_cpu, steps=3, seed=0):
+    import torch
+
     _configure_refinement_imports()
     _set_video_progress("Encoding source audio", 54, "Creating the audio latent used by AV cross-attention.")
     audio_latent = _encode_source_audio_latent(
         video_bytes, frame_count, frame_rate, audio_present, settings["audio_vae_path"]
     )
-    _set_video_progress("Loading refinement model", 58, "Checking the 48-block GGUF schema and preparing the model.")
+    _set_video_progress("Loading sampler", 58, "Loading the 48-block GGUF runtime after Gemma and VAE preparation.")
     package = _refinement_module("studio.beta_runtime.gguf_mmap_v23")
     runtime_module = _refinement_module("studio.standalone_runtime.runtime_model")
-    conditioning_module = _refinement_module("studio.beta_runtime.conditioning_v23")
     sampler_module = _refinement_module("beta_sampler_v23")
     gguf_handle = None
     native_runtime = None
     sampled_video = None
+    positive = None
     try:
         gguf_handle = package.LTX23GGUFHandle(settings["gguf_path"])
         schema = sampler_module.validate_checkpoint_schema(gguf_handle)
@@ -684,15 +724,17 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
         native_runtime = runtime_module.LTX2NativeRuntime(
             runtime_model, gguf_handle, "Debug-only LTX-2.3 spatial upscaler stage-2 refinement"
         )
-        _set_video_progress("Encoding refinement prompt", 61, "Running Gemma and LTX conditioning.")
-        positive = conditioning_module.encode_prompt_v23(
-            prompt=prompt,
-            gemma_path=settings["gemma_model_path"],
-            projection_path=settings["connector_path"],
-            gguf_path=settings["gguf_path"],
-            gpu_layers=15,
-            gguf_reader=gguf_handle.reader,
-        )
+        positive = [
+            [
+                context.to(device="cuda", non_blocking=False),
+                {
+                    key: value.to(device="cuda", non_blocking=False) if isinstance(value, torch.Tensor) else value
+                    for key, value in metadata.items()
+                },
+            ]
+            for context, metadata in positive_cpu
+        ]
+        del positive_cpu
         runtime_management = _refinement_module("studio.standalone_runtime.model_management")
         runtime_management.collect_runtime_garbage()
 
@@ -845,6 +887,8 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
     }
     vae = None
     upscaler = None
+    refinement_settings = None
+    refinement_positive = None
     try:
         import av
         import numpy as np
@@ -922,7 +966,11 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             "frame_rate": f"{frame_rate.numerator}/{frame_rate.denominator}",
         })
 
-        _set_video_progress("Loading video VAE", 12, "Loading the video encoder and decoder.")
+        if refinement_prompt:
+            refinement_settings, refinement_positive = _prepare_ltx23_conditioning(
+                str(refinement_prompt).strip()
+            )
+        _set_video_progress("Loading video VAE", 18 if refinement_prompt else 12, "Loading the video encoder and decoder after Gemma conditioning.")
         vae = StandaloneVideoVAE(
             str(VIDEO_VAE_CHECKPOINT),
             allow_tiled_fallback=False,
@@ -1050,10 +1098,12 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
                 valid_count,
                 frame_rate,
                 audio_present,
-                str(refinement_prompt).strip(),
+                refinement_settings,
+                refinement_positive,
                 steps=refinement_steps,
                 seed=0,
             )
+            refinement_positive = None
             report.update(refinement_report)
             report["refinement_prompt"] = str(refinement_prompt).strip()
             vae = StandaloneVideoVAE(
