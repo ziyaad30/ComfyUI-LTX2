@@ -283,6 +283,7 @@ class SinglePoolPrefetch:
         self.compute_done = None
         self.transfer_stream = torch.cuda.Stream(device=torch.cuda.current_device())
         self.transfer_ready = None
+        self.transfer_events = []
         self.metrics = {
             "blocks_prefetched": 0,
             "blocks_ready_before_use": 0,
@@ -345,6 +346,7 @@ class SinglePoolPrefetch:
             ready.record(self.transfer_stream)
         torch.cuda.current_stream().wait_event(ready)
         self.transfer_ready = ready
+        self.transfer_events.append((started, finished))
         # Keep pinned references alive until the DMA event completes.
         item["transfer_start"] = started
         item["transfer_end"] = finished
@@ -358,13 +360,17 @@ class SinglePoolPrefetch:
             thread = self.prefetch_thread
             if thread is None:
                 raise RuntimeError(f"No host prefetch was scheduled for block {block_index}.")
+            ready_before_use = not thread.is_alive()
             thread.join()
+            if ready_before_use:
+                self.metrics["blocks_ready_before_use"] += 1
+            else:
+                self.metrics["blocks_waited_for_host_prefetch"] += 1
             if self.prefetch_error is not None:
                 raise RuntimeError(f"Host prefetch failed: {self.prefetch_error}") from self.prefetch_error
             item = self.prefetched
             if item is None or item["index"] != block_index:
                 raise RuntimeError(f"Host prefetch returned the wrong block for {block_index}.")
-            self.metrics["blocks_ready_before_use"] += 1
         item = self._activate(item)
         block = item["block"]
         original_forward = block.forward
@@ -396,15 +402,18 @@ class SinglePoolPrefetch:
 
     def report_metrics(self):
         transfer_ms = 0.0
-        if self.transfer_ready is not None:
+        for started, finished in self.transfer_events:
             try:
-                # Event timing is measured for the most recent transfer; aggregate
-                # H2D duration is not used as a speed claim.
-                pass
+                transfer_ms += float(started.elapsed_time(finished))
             except Exception:
                 pass
+        ready_total = self.metrics["blocks_ready_before_use"] + self.metrics["blocks_waited_for_host_prefetch"]
         return {
             **self.metrics,
+            "h2d_transfer_ms_total": round(transfer_ms, 1),
+            "host_prefetch_ready_before_use_percent": round(
+                100.0 * self.metrics["blocks_ready_before_use"] / max(1, ready_total), 1
+            ),
             "gpu_staging_pool_mb": round(self.base_pool.reserved_bytes / (1024 * 1024), 1),
             "pinned_host_pool_mb": round(self.host_pinned_bytes / (1024 * 1024), 1),
             "gpu_staging_pool_count": 1,
@@ -443,7 +452,7 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
             "duration_seconds": 3.0,
             "fps": 24,
             "frames": 73,
-            "video_latent_shape": [1, 128, 10, 15, 15],
+            "video_latent_shape": [1, 128, 10, 12, 20],
             "steps": 4,
             "blocks_per_run": 192,
         },
@@ -544,7 +553,7 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
 
         # Recreate identical dummy inputs for the second run.
         video_template = {
-            "samples": torch.zeros((1, 128, 10, 15, 15), dtype=torch.float32, device="cpu"),
+            "samples": torch.zeros((1, 128, 10, 12, 20), dtype=torch.float32, device="cpu"),
             "downscale_ratio_spacial": 32,
         }
         audio_template = {
