@@ -116,9 +116,15 @@ button:disabled{opacity:.55;cursor:wait}
 <div style="margin-top:12px">
   <label for="refinement-prompt"><strong>Test 4 · Refinement prompt</strong></label>
   <p class="note">Describe the visible content of the source video. The distilled LTX-2.3 GGUF will run a separate 3-step high-resolution refinement pass after the 2× latent upscaler.</p>
-  <label for="source-start-image"><strong>Original I2V start image (required for Test 4)</strong></label>
-  <p class="note">Upload the exact full-quality still image used for the original I2V generation. Do not use a frame extracted from the generated video.</p>
+  <label for="source-start-image"><strong>Original I2V start image (optional)</strong></label>
+  <p class="note">Upload the exact full-quality still image used for the original I2V generation. Leave empty for T2V-style refinement.</p>
   <input id="source-start-image" type="file" accept="image/*" style="display:block;margin:6px 0 12px">
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:8px 0">
+    <label>Duration (seconds)<input id="refine-duration" type="number" min="0.1" max="120" step="0.1" value="2" style="display:block;width:100%;box-sizing:border-box;margin-top:5px;padding:9px;background:#0d1117;color:#e8edf5;border:1px solid #303a49;border-radius:7px"></label>
+    <label>Frame rate (FPS)<input id="refine-fps" type="number" min="1" max="120" step="0.1" value="24" style="display:block;width:100%;box-sizing:border-box;margin-top:5px;padding:9px;background:#0d1117;color:#e8edf5;border:1px solid #303a49;border-radius:7px"></label>
+    <label>Refinement steps<select id="refine-steps" style="display:block;width:100%;box-sizing:border-box;margin-top:5px;padding:9px;background:#0d1117;color:#e8edf5;border:1px solid #303a49;border-radius:7px"><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select></label>
+  </div>
+  <p id="refine-frame-estimate" class="note">Actual duration: 2.00 s · 49 frames (LTX temporal alignment)</p>
   <textarea id="refinement-prompt" rows="3" style="box-sizing:border-box;width:100%;margin:6px 0 10px;padding:10px;border-radius:8px;background:#0d1117;color:#e8edf5;border:1px solid #303a49" placeholder="Describe the people, objects, action and scene in the video"></textarea>
   <button id="refine-run" type="button" onclick="runVideoRefinement()">Run 2× + sampler refinement</button>
 </div>
@@ -240,6 +246,17 @@ async function runVideoPreview(){
     report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-VIDEO-001',result:'ERROR',error:String(error)},null,2);
   }finally{button.disabled=false;stopVideoProgressPolling();}
 }
+function updateRefinementFrameEstimate(){
+  const seconds=Number(document.getElementById('refine-duration').value);
+  const fps=Number(document.getElementById('refine-fps').value);
+  if(!Number.isFinite(seconds)||seconds<=0||!Number.isFinite(fps)||fps<=0)return;
+  const intervals=Math.max(1,Math.floor((seconds*fps/8)+0.5));
+  const frames=intervals*8+1;
+  document.getElementById('refine-frame-estimate').textContent=
+    'Actual duration: '+((frames-1)/fps).toFixed(2)+' s · '+frames+' frames (LTX temporal alignment)';
+}
+document.getElementById('refine-duration').addEventListener('input',updateRefinementFrameEstimate);
+document.getElementById('refine-fps').addEventListener('input',updateRefinementFrameEstimate);
 async function runVideoRefinement(){
   const button=document.getElementById('refine-run'), report=document.getElementById('report');
   const file=document.getElementById('source-video').files[0];
@@ -247,13 +264,19 @@ async function runVideoRefinement(){
   const download=document.getElementById('video-download');
   download.hidden=true;document.getElementById('video-comparison').hidden=true;
   if(!file){report.textContent='Select a source video first.';return;}
-  const startImage=document.getElementById('source-start-image').files[0];
-  if(!startImage){report.textContent='Select the original full-quality I2V start image used to generate this video.';return;}
   if(!prompt){report.textContent='Enter a prompt describing the source video before refinement.';return;}
-  button.disabled=true;report.textContent='Running VAE encode, 2× latent upscaler and LTX-2.3 high-resolution sampler refinement…';
+  const duration=Number(document.getElementById('refine-duration').value);
+  const fps=Number(document.getElementById('refine-fps').value);
+  const steps=Number(document.getElementById('refine-steps').value);
+  if(!Number.isFinite(duration)||duration<=0||duration>120||!Number.isFinite(fps)||fps<1||fps>120){
+    report.textContent='Duration must be 0.1–120 seconds and FPS must be 1–120.';return;
+  }
+  const startImage=document.getElementById('source-start-image').files[0];
+  button.disabled=true;report.textContent='Running VAE encode, 2× latent upscaler and '+steps+'-step LTX-2.3 refinement…';
   startVideoProgressPolling();
   try{
-    const body=new FormData();body.append('video',file);body.append('start_image',startImage);body.append('prompt',prompt);
+    const body=new FormData();body.append('video',file);if(startImage)body.append('start_image',startImage);
+    body.append('prompt',prompt);body.append('duration_seconds',String(duration));body.append('frame_rate',String(fps));body.append('steps',String(steps));
     const response=await fetch('/api/test/upscaler-video-refine',{method:'POST',body});
     const data=await response.json();report.textContent=JSON.stringify(data,null,2);
     download.hidden=data.result!=='PASS';
@@ -610,7 +633,23 @@ def _encode_source_audio_latent(video_bytes, frame_count, frame_rate, audio_pres
         torch.cuda.empty_cache()
 
 
-def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes, frame_count, frame_rate, audio_present, prompt, seed=0):
+def _stage2_sigma_schedule(steps):
+    """Resample the established stage-2 sigma curve to steps + 1 values."""
+    steps = int(steps)
+    if steps < 2 or steps > 4:
+        raise ValueError("Refinement steps must be 2, 3, or 4.")
+    base = STAGE_2_SIGMAS
+    values = []
+    for index in range(steps + 1):
+        position = index * (len(base) - 1) / steps
+        left = int(position)
+        right = min(left + 1, len(base) - 1)
+        fraction = position - left
+        values.append(float(base[left] * (1.0 - fraction) + base[right] * fraction))
+    return tuple(values)
+
+
+def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes, frame_count, frame_rate, audio_present, prompt, steps=3, seed=0):
     import torch
 
     settings = _load_refinement_settings()
@@ -649,30 +688,29 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
         runtime_management.collect_runtime_garbage()
 
         video_samples = upscaled_video_latent.detach().to(device="cpu", dtype=torch.float32).contiguous().clone()
-        reference_latent = start_image_latent.detach().to(device="cpu", dtype=torch.float32).contiguous()
-        expected_reference_shape = (
-            video_samples.shape[0], video_samples.shape[1], 1,
-            video_samples.shape[3], video_samples.shape[4],
-        )
-        if tuple(reference_latent.shape) != expected_reference_shape:
-            raise RuntimeError(
-                f"I2V start-image latent shape {tuple(reference_latent.shape)}; "
-                f"expected {expected_reference_shape}."
+        video_template = {"samples": video_samples, "downscale_ratio_spacial": 32}
+        if start_image_latent is not None:
+            reference_latent = start_image_latent.detach().to(device="cpu", dtype=torch.float32).contiguous()
+            expected_reference_shape = (
+                video_samples.shape[0], video_samples.shape[1], 1,
+                video_samples.shape[3], video_samples.shape[4],
             )
-        if not bool(torch.isfinite(reference_latent).all().item()):
-            raise RuntimeError("I2V start-image latent contains NaN or Inf.")
-        video_samples[:, :, :1] = reference_latent
-        video_noise_mask = torch.ones(
-            (video_samples.shape[0], 1, video_samples.shape[2], 1, 1),
-            dtype=torch.float32,
-        )
-        video_noise_mask[:, :, :1] = 0.0
-        video_template = {
-            "samples": video_samples,
-            "noise_mask": video_noise_mask,
-            "downscale_ratio_spacial": 32,
-        }
+            if tuple(reference_latent.shape) != expected_reference_shape:
+                raise RuntimeError(
+                    f"I2V start-image latent shape {tuple(reference_latent.shape)}; "
+                    f"expected {expected_reference_shape}."
+                )
+            if not bool(torch.isfinite(reference_latent).all().item()):
+                raise RuntimeError("I2V start-image latent contains NaN or Inf.")
+            video_samples[:, :, :1] = reference_latent
+            video_noise_mask = torch.ones(
+                (video_samples.shape[0], 1, video_samples.shape[2], 1, 1),
+                dtype=torch.float32,
+            )
+            video_noise_mask[:, :, :1] = 0.0
+            video_template["noise_mask"] = video_noise_mask
         audio_template = {"samples": audio_latent, "type": "audio"}
+        sigma_schedule = _stage2_sigma_schedule(steps)
         original_make_noise = sampler_module._make_noise
         original_sigma_schedule = sampler_module._sigma_schedule
 
@@ -681,16 +719,16 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
             clean_video = video["samples"].to(device="cuda", dtype=noisy_video["samples"].dtype)
             clean_audio = audio["samples"].to(device="cuda", dtype=noisy_audio["samples"].dtype)
             noisy_video["samples"] = torch.lerp(
-                clean_video.float(), noisy_video["samples"].float(), float(STAGE_2_SIGMAS[0])
+                clean_video.float(), noisy_video["samples"].float(), float(sigma_schedule[0])
             ).to(dtype=noisy_video["samples"].dtype)
             noisy_audio["samples"] = torch.lerp(
-                clean_audio.float(), noisy_audio["samples"].float(), float(STAGE_2_SIGMAS[0])
+                clean_audio.float(), noisy_audio["samples"].float(), float(sigma_schedule[0])
             ).to(dtype=noisy_audio["samples"].dtype)
             return noisy_video, noisy_audio
 
         with _REFINEMENT_LOCK:
             sampler_module._make_noise = stage2_make_noise
-            sampler_module._sigma_schedule = lambda steps=None: STAGE_2_SIGMAS
+            sampler_module._sigma_schedule = lambda steps=None: sigma_schedule
             try:
                 def sampler_progress(item):
                     sampler_percent = float(item.get("percent", 0.0))
@@ -701,7 +739,7 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
                         eta_seconds=item.get("eta_seconds"),
                     )
 
-                _set_video_progress("Sampler refinement", 65, "Starting the 3-step high-resolution denoising pass.")
+                _set_video_progress("Sampler refinement", 65, f"Starting the {steps}-step high-resolution denoising pass.")
                 sampled_video, _ = sampler_module.sample_block_swap(
                     native_model=native_runtime,
                     positive=positive,
@@ -711,7 +749,7 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
                     seed=int(seed),
                     causal_temporal_positioning=False,
                     working_set_trim_interval=15,
-                    steps=3,
+                    steps=steps,
                     progress_callback=sampler_progress,
                 )
             finally:
@@ -728,10 +766,10 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
         return result, {
             "refinement_model": Path(settings["gguf_path"]).name,
             "refinement_mode": "configured distilled GGUF used directly for the isolated second pass",
-            "refinement_steps": 3,
-            "refinement_sigma_schedule": list(STAGE_2_SIGMAS),
-            "refinement_initialization": "torch.lerp(clean_latent, gaussian_noise, 0.909375)",
-            "refinement_reference_conditioning": "separately uploaded original I2V start image VAE-encoded at 2x output resolution; inserted at latent frame 0 and preserved with noise_mask=0",
+            "refinement_steps": int(steps),
+            "refinement_sigma_schedule": list(sigma_schedule),
+            "refinement_initialization": f"torch.lerp(clean_latent, gaussian_noise, {sigma_schedule[0]:.6f})",
+            "refinement_reference_conditioning": "original I2V start image inserted at latent frame 0 and preserved with noise_mask=0" if start_image_latent is not None else "none; T2V-style refinement without a reference image",
             "refinement_audio_input": "source audio VAE latent for AV cross-attention; original audio packets are preserved" if audio_present else "zero audio latent for AV cross-attention; source has no audio",
             "refinement_transformer_blocks": 48,
         }
@@ -777,7 +815,7 @@ def _latent_numeric_summary(tensor):
     }
 
 
-def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None = None, start_image_bytes: bytes | None = None):
+def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None = None, start_image_bytes: bytes | None = None, requested_frames: int | None = None, refinement_steps: int = 3):
     """In-memory LTX VAE/upscaler preview, optionally followed by isolated sampler refinement."""
     global LAST_VIDEO_OUTPUT
     started = time.perf_counter()
@@ -787,7 +825,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         "result": "FAIL",
         "checkpoint": UPSCALE_CHECKPOINT.name,
         "video_vae": VIDEO_VAE_CHECKPOINT.name,
-        "max_source_frames": 25,
+        "max_source_frames": None if refinement_prompt else 25,
         "max_input_side": 512,
         "normalization": "VAE un_normalize -> upscaler -> VAE normalize",
         "audio_mode": "packet copy; no audio re-encoding",
@@ -827,9 +865,10 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             source_height = int(video_stream.codec_context.height)
             frame_rate = Fraction(video_stream.average_rate or Fraction(24, 1))
             decoded_frames = []
+            requested_frames = int(requested_frames) if refinement_prompt and requested_frames is not None else 25
             for frame in input_container.decode(video_stream):
                 decoded_frames.append(frame.to_ndarray(format="rgb24"))
-                if len(decoded_frames) >= 25:
+                if len(decoded_frames) >= requested_frames:
                     break
             audio_present = bool(input_container.streams.audio)
         valid_count = 1 + ((len(decoded_frames) - 1) // 8) * 8 if decoded_frames else 0
@@ -947,35 +986,38 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             )
         report["latent_output_shape"] = list(latent_upscaled.shape)
         if refinement_prompt:
-            _set_video_progress("Encoding original I2V image", 52, "Encoding the separately uploaded original I2V still at the 2x output resolution.")
             if not str(refinement_prompt).strip():
                 raise ValueError("Enter a prompt describing the source video for refinement.")
-            if not start_image_bytes:
-                raise ValueError("The original full-quality I2V start image is required for refinement.")
-            with Image.open(io.BytesIO(start_image_bytes)) as source_image:
-                source_image = ImageOps.exif_transpose(source_image).convert("RGB")
-                source_image = ImageOps.fit(
-                    source_image, (target_width * 2, target_height * 2),
-                    method=Image.Resampling.LANCZOS, centering=(0.5, 0.5)
-                )
-                start_pixels = torch.from_numpy(np.asarray(source_image, dtype=np.uint8).copy())
-            start_pixels = start_pixels.to(dtype=torch.float32).unsqueeze(0).div_(255.0)
-            start_image_latent = vae.encode(start_pixels).contiguous()
-            expected_start_shape = (1, 128, 1, target_height // 16, target_width // 16)
-            if tuple(start_image_latent.shape) != expected_start_shape:
-                raise RuntimeError(
-                    f"I2V start-image latent shape {tuple(start_image_latent.shape)}; "
-                    f"expected {expected_start_shape}."
-                )
-            if not bool(torch.isfinite(start_image_latent).all().item()):
-                raise RuntimeError("I2V start-image VAE encoding contains NaN or Inf.")
-            report["i2v_start_image"] = {
-                "source": "separately uploaded original full-quality I2V start image",
-                "encoded_resolution": [target_width * 2, target_height * 2],
-                "latent_shape": list(start_image_latent.shape),
-                "preserved_temporal_latent_frames": 1,
-            }
-            del start_pixels
+            start_image_latent = None
+            if start_image_bytes:
+                _set_video_progress("Encoding original I2V image", 52, "Encoding the separately uploaded original I2V still at the 2x output resolution.")
+                with Image.open(io.BytesIO(start_image_bytes)) as source_image:
+                    source_image = ImageOps.exif_transpose(source_image).convert("RGB")
+                    source_image = ImageOps.fit(
+                        source_image, (target_width * 2, target_height * 2),
+                        method=Image.Resampling.LANCZOS, centering=(0.5, 0.5)
+                    )
+                    start_pixels = torch.from_numpy(np.asarray(source_image, dtype=np.uint8).copy())
+                start_pixels = start_pixels.to(dtype=torch.float32).unsqueeze(0).div_(255.0)
+                start_image_latent = vae.encode(start_pixels).contiguous()
+                expected_start_shape = (1, 128, 1, target_height // 16, target_width // 16)
+                if tuple(start_image_latent.shape) != expected_start_shape:
+                    raise RuntimeError(
+                        f"I2V start-image latent shape {tuple(start_image_latent.shape)}; "
+                        f"expected {expected_start_shape}."
+                    )
+                if not bool(torch.isfinite(start_image_latent).all().item()):
+                    raise RuntimeError("I2V start-image VAE encoding contains NaN or Inf.")
+                report["i2v_start_image"] = {
+                    "source": "separately uploaded original full-quality I2V start image",
+                    "encoded_resolution": [target_width * 2, target_height * 2],
+                    "latent_shape": list(start_image_latent.shape),
+                    "preserved_temporal_latent_frames": 1,
+                }
+                del start_pixels
+            else:
+                report["i2v_start_image"] = None
+                report["refinement_mode"] = "T2V-style; no reference image supplied"
             _set_video_progress("Preparing refinement", 53, "Freeing video VAE memory before the transformer pass.")
             vae.close()
             vae = None
@@ -988,6 +1030,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
                 frame_rate,
                 audio_present,
                 str(refinement_prompt).strip(),
+                steps=refinement_steps,
                 seed=0,
             )
             report.update(refinement_report)
@@ -1132,20 +1175,36 @@ def test_upscaler_video_refine():
     upload = request.files.get("video")
     start_image_upload = request.files.get("start_image")
     prompt = str(request.form.get("prompt", "")).strip()
+    try:
+        duration_seconds = float(request.form.get("duration_seconds", "2"))
+        requested_fps = float(request.form.get("frame_rate", "24"))
+        refinement_steps = int(request.form.get("steps", "3"))
+    except (TypeError, ValueError):
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Duration, FPS and steps must be numeric."}), 400
+    if not 0.1 <= duration_seconds <= 120 or not 1 <= requested_fps <= 120:
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Duration must be 0.1–120 seconds and FPS 1–120."}), 400
+    if refinement_steps not in {2, 3, 4}:
+        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Refinement steps must be 2, 3, or 4."}), 400
+    intervals = max(1, int((duration_seconds * requested_fps / 8) + 0.5))
+    requested_frames = intervals * 8 + 1
     if upload is None or not upload.filename:
         return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Select a source video."}), 400
-    if start_image_upload is None or not start_image_upload.filename:
-        return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Select the original full-quality I2V start image."}), 400
     if not prompt:
         return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Enter a prompt describing the source video."}), 400
-    start_image_payload = start_image_upload.read()
-    if not start_image_payload:
+    start_image_payload = start_image_upload.read() if start_image_upload and start_image_upload.filename else None
+    if start_image_upload and start_image_upload.filename and not start_image_payload:
         return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Uploaded original I2V start image is empty."}), 400
     payload = upload.read()
     if not payload:
         return jsonify({"test_id": "LTX23-SPATIAL-UPSCALER-REFINEMENT-001", "result": "FAIL", "error": "Uploaded video is empty."}), 400
     _begin_video_progress("LTX23-SPATIAL-UPSCALER-REFINEMENT-001")
-    return jsonify(_run_spatial_video_preview(payload, refinement_prompt=prompt, start_image_bytes=start_image_payload))
+    return jsonify(_run_spatial_video_preview(
+        payload,
+        refinement_prompt=prompt,
+        start_image_bytes=start_image_payload,
+        requested_frames=requested_frames,
+        refinement_steps=refinement_steps,
+    ))
 
 
 @app.get("/api/test/upscaler-progress")
