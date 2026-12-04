@@ -60,7 +60,10 @@ These notes are persistent operating instructions for every future ChatGPT sessi
   - all four expected shapes and BF16 dtypes validated
   - `connector_related_tensor_count`: 0
   - no disk writes and no production files modified
-- Next technical investigation: inspect the actual LTX-2.3 distilled GGUF header/checkpoint for separate video/audio connector weights and determine their exact tensor names/shapes. Keep the report compact; do not print full key lists.
+- Latest GGUF connector-schema diagnostic (`LTX23-GGUF-CONNECTOR-SCHEMA-001`): 8 video blocks and 8 audio blocks were found, each with 16 tensors; register shapes validated as video `[4096, 128]` and audio `[2048, 128]`.
+- The only key-name mismatch reported in every block was the FFN prefix: the actual GGUF uses `ff.net.0.proj.weight`, `ff.net.0.proj.bias`, `ff.net.2.weight`, and `ff.net.2.bias`, not unprefixed `net.*`. The debug validator has been corrected to expect `ff.net.*`.
+- The expected tensor shapes have **not yet been validated** against the GGUF; rerun **Validate full connector schema** after pulling the validator fix. Do not implement production connector loading until that shape check passes and architecture parity is established.
+- Long diagnostic results should be summarized here as concise findings; do not paste full per-block JSON into NOTES.md or chat.
 - The previous route mismatch (browser requested `/api/test/projection-schema` while Flask exposed another route) was fixed. Keep frontend and backend route names synchronized and handle non-JSON HTTP responses without dumping HTML pages.
 
 ## Session handoff checklist
