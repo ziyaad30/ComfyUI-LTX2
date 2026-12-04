@@ -49,6 +49,37 @@ These notes are persistent operating instructions for every future ChatGPT sessi
 - Preserve the existing V1 path and production behavior. Do not reuse the old V1 connector implementation for V2 without source/state-dict parity evidence.
 - Do not require a `config` metadata field merely to recognize the V2 projection file; its observed metadata includes `model_version=2.3.0` and `license`.
 
+## Confirmed LTX-2.3 Beta T2V / I2V sampler formulas
+
+These are user-confirmed working behavior and must be preserved across repository sessions. Both T2V and I2V have been confirmed generating video and audio at 4 sampling steps. Do not hard-code or cap the step count.
+
+The transformer predicts velocity, not X0.
+
+### T2V (no reference mask)
+
+The model input is the current noisy video latent `vs`:
+
+```python
+video_x0 = (vs.float() - vv.float() * float(sigma)).to(vs.dtype).float()
+audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
+```
+
+### I2V (reference-image mask active)
+
+Preserved reference tokens stay clean at timestep zero. `video_mask == 1` means denoise the token; `video_mask == 0` means preserve the reference token. Build the actual model input by blending the noisy latent with the clean reference latent. Calculate video X0 from that exact blended model input, then blend the clean reference back into X0 before the Euler update. Audio uses the same conversion as T2V:
+
+```python
+preserve = 1.0 - video_mask
+model_vs = vs.float() * video_mask + image_latent.float() * preserve
+
+video_x0 = (model_vs.float() - vv.float() * float(sigma)).to(vs.dtype).float()
+video_x0 = video_x0 * video_mask + image_latent.float() * (1.0 - video_mask)
+
+audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
+```
+
+Do not substitute raw `vs` for `model_vs` in the I2V video X0 conversion. Do not noise preserved reference tokens while their model timestep is zero. Do not remove the post-X0 reference blend. Do not assign model velocity outputs directly to X0. Keep I2V reference-mask handling isolated from the T2V no-mask path.
+
 ## Current debug status
 
 - Existing debug UI: `studio/debug_app.py`, served locally at `127.0.0.1:5555`.
