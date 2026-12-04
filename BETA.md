@@ -79,17 +79,16 @@ The intended path is:
 - EXIF-correct, RGB-convert, center-crop and bilinear-resize to requested dimensions.
 - Encode the reference image with the standalone video VAE into one latent frame.
 - Create a video latent with the reference latent in temporal position zero and a noise mask where the first latent frame is `1 - strength`; later latent frames are fully denoised from noise.
-- In the sampler, use the same fixed initial video noise at each sigma to construct the reference input:
-  `reference_noisy = sigma * video_noise + (1 - sigma) * image_latent`.
-  Blend this with the evolving latent using the noise mask before the transformer call.
-- After the transformer prediction, convert velocity to X0 using the model input, then blend the clean reference latent back into X0 before the Euler update.
+- In the sampler, blend the clean reference latent into the transformer input at every sigma wherever the denoise mask is zero. These reference tokens are assigned timestep zero; they must not be re-noised while remaining at timestep zero.
+- Convert the model velocity to X0 using that model input, then blend the clean reference latent back into X0 before the Euler update.
+- This matches the known-working LTX-2 I2V sampler behavior. The previous beta-only change incorrectly fed a noised reference latent at timestep zero and is reverted.
 
 Important recent I2V loader correction:
 - A prior patch made `_load_video_vae` static while its body still used `self._core`, causing `NameError: self is not defined`.
 - Corrected by making both `_load_video_vae` and `_prepare_i2v_video_latent` instance methods and calling `self._load_video_vae(...)`.
 - Commit: `853f5340e1a1bd25942d9552332a141b7ab5d091`.
 - This fixes the loader binding error only; it is not proof of I2V correctness or quality.
-- A further sampler correction now matches ComfyUI's `KSamplerX0Inpaint` behavior for flow models: the preserved reference region is re-noised at each sigma with `sigma * noise + (1 - sigma) * reference_latent`, then the clean reference is restored in X0.
+- The earlier attempt to re-noise the preserved reference at each sigma was incorrect for this sampler: those tokens are assigned timestep zero. It has been reverted to the clean-reference input behavior used by the working LTX-2 I2V engine.
 - This I2V-only branch runs only when `noise_mask` is present; the confirmed T2V path (no mask) is unchanged.
 - Sampler correction commit: `dc39f36ba1df0a037588916f591ac83192fa8076`.
 
