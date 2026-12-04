@@ -419,6 +419,9 @@ def _load_refinement_settings():
                     settings[key] = str(value).strip()
         except (OSError, json.JSONDecodeError):
             raise RuntimeError("Could not read studio/beta_settings.json for refinement model paths.")
+    model_name = Path(settings["gguf_path"]).stem.casefold()
+    if "distilled" not in model_name or "dev" in model_name:
+        raise ValueError("This isolated refinement test uses the configured LTX-2.3 Distilled GGUF and its distilled stage-2 schedule.")
     for key, value in settings.items():
         if not Path(value).expanduser().is_file():
             raise FileNotFoundError(f"Refinement {key} not found: {value}")
@@ -478,10 +481,15 @@ def _encode_source_audio_latent(video_bytes, frame_count, frame_rate, audio_pres
             audio_latent = torch.zeros((1, audio_vae.latent_channels, latent_count, audio_vae.latent_frequency_bins), dtype=torch.float32)
         if audio_latent.ndim != 4 or audio_latent.shape[1] != 8 or audio_latent.shape[-1] != 16:
             raise RuntimeError(f"Unexpected source audio latent shape: {tuple(audio_latent.shape)}")
-        if audio_latent.shape[2] != latent_count:
+        audio_length_delta = int(latent_count) - int(audio_latent.shape[2])
+        if abs(audio_length_delta) > 2:
             raise RuntimeError(
-                f"Source audio latent length {audio_latent.shape[2]} does not match video-aligned length {latent_count}."
+                f"Source audio latent length {audio_latent.shape[2]} is not aligned with video length {latent_count}."
             )
+        if audio_length_delta > 0:
+            audio_latent = torch.nn.functional.pad(audio_latent, (0, 0, 0, audio_length_delta))
+        elif audio_length_delta < 0:
+            audio_latent = audio_latent[:, :, :latent_count, :]
         if not bool(torch.isfinite(audio_latent).all().item()):
             raise RuntimeError("Source audio latent contains NaN or Inf.")
         return audio_latent.to(device="cpu", dtype=torch.float32).contiguous()
@@ -574,6 +582,7 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
             raise RuntimeError("Refinement sampler produced NaN or Inf.")
         return result, {
             "refinement_model": Path(settings["gguf_path"]).name,
+            "refinement_mode": "configured distilled GGUF used directly for the isolated second pass",
             "refinement_steps": 3,
             "refinement_sigma_schedule": list(STAGE_2_SIGMAS),
             "refinement_initialization": "torch.lerp(clean_latent, gaussian_noise, 0.909375)",
