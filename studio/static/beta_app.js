@@ -1,6 +1,6 @@
 const byId = (id) => document.getElementById(id);
 
-const INPUT_STORAGE_KEY = "ltx23-beta-studio:last-inputs:v1";
+const INPUT_STORAGE_KEY = "ltx23-beta-studio:last-inputs:v2";
 const PERSISTED_INPUTS = [
   "prompt", "steps", "duration", "fps", "frames", "width", "height", "seed",
   "gguf_path", "gemma_model_path", "connector_path",
