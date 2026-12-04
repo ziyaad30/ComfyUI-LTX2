@@ -261,6 +261,7 @@ class LTX23BetaEngine:
                 projection_path=str(Path(settings["connector_path"]).expanduser()),
                 gguf_path=str(Path(settings["gguf_path"]).expanduser()),
                 gpu_layers=15,
+                gguf_reader=gguf_handle.reader,
             )
             from standalone_runtime.model_management import collect_runtime_garbage
             collect_runtime_garbage()
