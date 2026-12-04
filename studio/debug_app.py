@@ -1456,10 +1456,51 @@ def _test_beta_connector_registers(path: Path) -> dict:
             dtype=torch.float32,
             device="cpu",
         )
+
+        # Reference the actual ComfyUI/Lightricks register algorithm:
+        # left-pad the prompt, mark valid prompt tokens in the additive mask,
+        # extract valid tokens, pad the extracted sequence, flip the mask,
+        # and replace padded positions with the tiled learned registers.
+        official_padded = torch.nn.functional.pad(
+            hidden, (0, 0, expected_length - input_length, 0), value=0.0
+        )
+        official_mask = torch.full(
+            (1, 1, 1, expected_length), -10000.0, dtype=hidden.dtype
+        )
+        official_mask[..., -input_length:] = 0.0
+        mask_binary = (
+            official_mask.squeeze(1).squeeze(1).unsqueeze(-1) >= -9000.0
+        ).int()
+        non_zero_hidden = official_padded[:, mask_binary.squeeze().bool(), :]
+        pad_length = expected_length - non_zero_hidden.shape[1]
+        adjusted_hidden = torch.nn.functional.pad(
+            non_zero_hidden, (0, 0, 0, pad_length), value=0.0
+        )
+        flipped_mask = torch.flip(mask_binary, dims=[1])
+        tiled_registers = torch.tile(
+            parameter, (expected_length // 128, 1)
+        ).unsqueeze(0)
+        reference_expanded = (
+            flipped_mask * adjusted_hidden
+            + (1 - flipped_mask) * tiled_registers
+        )
+
         with torch.inference_mode():
-            output, returned_mask = connector(hidden)
+            output, returned_mask = connector(hidden, official_mask)
+            reference_output = torch.nn.functional.rms_norm(
+                reference_expanded, (cfg["width"],), eps=1e-6
+            )
         output_finite = bool(torch.isfinite(output).all().item())
         output_shape = tuple(output.shape)
+        max_abs_diff = float((output - reference_output).abs().max().item())
+        register_layout_parity = bool(torch.allclose(
+            output, reference_output, rtol=1e-5, atol=1e-5
+        ))
+        returned_mask_ok = (
+            returned_mask is not None
+            and tuple(returned_mask.shape) == (1, 1, 1, expected_length)
+            and bool(torch.count_nonzero(returned_mask).item() == 0)
+        )
         reports[modality] = {
             "register_shape": list(parameter.shape),
             "register_finite": register_finite,
@@ -1467,12 +1508,15 @@ def _test_beta_connector_registers(path: Path) -> dict:
             "output_shape": list(output_shape),
             "expected_output_tokens": expected_length,
             "output_finite": output_finite,
-            "attention_mask_none": returned_mask is None,
+            "comfyui_register_layout_parity": register_layout_parity,
+            "max_abs_diff_vs_comfyui": max_abs_diff,
+            "attention_mask_zeroed": returned_mask_ok,
             "register_expansion_ok": (
                 output_shape == (1, expected_length, cfg["width"])
                 and register_finite
                 and output_finite
-                and returned_mask is None
+                and register_layout_parity
+                and returned_mask_ok
             ),
         }
         del output, hidden, parameter, values, decoded, connector
@@ -1486,8 +1530,8 @@ def _test_beta_connector_registers(path: Path) -> dict:
         "input_sequence_length": input_length,
         "expanded_sequence_length": expected_length,
         "quantization_types": dict(sorted(quantization_types.items())),
-        "memory_mode": "CPU FP32 beta runtime; actual GGUF register tensors; zero transformer layers to isolate register insertion and final normalization; no CUDA",
-        "scope": "Load and validate both actual 128-register tensors, execute the beta runtime register expansion from 8 to 1024 tokens, and check output shape/finiteness. Transformer attention/FFN is intentionally bypassed in this isolated register-layout test.",
+        "memory_mode": "CPU FP32 beta runtime; actual GGUF register tensors; zero transformer layers; exact ComfyUI/Lightricks register-layout reference comparison; no CUDA",
+        "scope": "Load both actual GGUF register tensors and compare beta register expansion against the ComfyUI/Lightricks mask, padding, register replacement, and final RMS-normalization algorithm. Transformer attention/FFN is bypassed to isolate register-layout parity.",
         "register_expansion_ok": all_ok,
     }
 
