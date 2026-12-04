@@ -10,6 +10,7 @@ from typing import Any
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from beta_engine_v23 import LTX23BetaEngine
+from beta_i2v_engine_v23 import LTX23BetaI2VEngine
 
 ROOT = Path(__file__).resolve().parent
 SETTINGS_PATH = ROOT / "beta_settings.json"
@@ -19,6 +20,7 @@ UPLOAD_DIR = ROOT / "beta_uploads"
 app = Flask(__name__, template_folder="templates", static_folder="static")
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 engine = LTX23BetaEngine()
+i2v_engine = LTX23BetaI2VEngine()
 jobs: dict[str, dict[str, Any]] = {}
 job_events: dict[str, Queue] = {}
 job_cancel: dict[str, threading.Event] = {}
@@ -74,7 +76,7 @@ def run_job(job_id: str, payload: dict[str, Any]) -> None:
                 jobs[job_id]["progress"] = data
             publish(job_id, {"type": "progress", **data})
 
-        selected_engine = engine
+        selected_engine = i2v_engine if str(payload.get("mode", "t2v")).lower() == "i2v" else engine
         result = selected_engine.generate(
             payload,
             load_settings(),
@@ -249,16 +251,17 @@ def api_generate():
             "status": active_job["status"],
         }), 409
 
-    if not engine.is_ready(load_settings()):
-        return jsonify({
-            "error": engine.status_message(),
-            "code": "engine_not_ready",
-        }), 503
-
     payload = request.get_json(silent=True) or {}
     mode = str(payload.get("mode", "t2v")).lower()
     if mode not in {"t2v", "i2v"}:
         return jsonify({"error": "Generation mode must be t2v or i2v."}), 400
+    selected_engine = i2v_engine if mode == "i2v" else engine
+    if not selected_engine.is_ready(load_settings()):
+        return jsonify({
+            "error": selected_engine.status_message(),
+            "code": "engine_not_ready",
+        }), 503
+
     payload["mode"] = mode
     if mode == "i2v":
         image_path = Path(str(payload.get("image_path", "")).strip()).expanduser().resolve()
@@ -305,7 +308,7 @@ def api_generate():
                 "status": active_job["status"],
             }), 409
 
-        jobs[job_id] = {"id": job_id, "status": "queued", "progress": None}
+        jobs[job_id] = {"id": job_id, "status": "queued", "progress": None, "mode": mode}
         job_events[job_id] = Queue()
         job_cancel[job_id] = threading.Event()
 
