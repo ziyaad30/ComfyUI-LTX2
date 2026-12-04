@@ -235,16 +235,6 @@ async function runBetaVaeSchemaTest(){
  finally{button.disabled=false;button.textContent="Validate LTX-2.3 beta VAE schemas";}
 }
 async function runBetaVaePayloadTest(){
-async function runBetaVaeLoadTest(){
- const button=document.getElementById("betaVaeLoadRun"),report=document.getElementById("report");
- button.disabled=true;button.textContent="Loading beta VAE weights…";report.textContent="Loading actual video/audio checkpoint tensors into CPU beta model graphs one modality at a time…";
- try{
-  const response=await fetch("/api/test/beta-vae-load",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
-  const data=await response.json();fullReport=JSON.stringify(data,null,2);report.textContent=fullReport;
- }catch(error){fullReport=JSON.stringify({result:"FAIL",error:String(error)},null,2);report.textContent=fullReport;}
- finally{button.disabled=false;button.textContent="Test beta VAE weight loading";}
-}
-
  const button=document.getElementById("betaVaePayloadRun"),report=document.getElementById("report");
  button.disabled=true;button.textContent="Reading VAE payloads…";report.textContent="Reading every safetensors tensor one at a time on CPU and checking finite values…";
  try{
@@ -254,6 +244,17 @@ async function runBetaVaeLoadTest(){
   fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
  }catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Read and validate VAE payloads";}
+}
+async function runBetaVaeLoadTest(){
+ const button=document.getElementById("betaVaeLoadRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Loading beta VAE weights…";report.textContent="Loading actual video/audio checkpoint tensors into CPU beta model graphs one modality at a time…";
+ try{
+  const response=await fetch("/api/test/beta-vae-load",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
+  const body=await response.text();let result;
+  try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
+ }catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta VAE weight loading";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
