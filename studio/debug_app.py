@@ -45,6 +45,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="mappingRun" onclick="runConnectorMappingTest()" style="margin:8px 0 0 8px">Validate GGUF weight mapping</button>
 <button id="payloadRun" onclick="runConnectorPayloadTest()" style="margin:8px 0 0 8px">Dequantize connector payloads</button>
 <button id="loadRun" onclick="runConnectorLoadTest()" style="margin:8px 0 0 8px">Test beta weight loading</button>
+<button id="forwardRun" onclick="runConnectorForwardTest()" style="margin:8px 0 0 8px">Test beta connector forward pass</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -120,6 +121,16 @@ async function runConnectorLoadTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta weight loading";}
+}
+async function runConnectorForwardTest(){
+ const button=document.getElementById("forwardRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running beta forward test…";report.textContent="Loading checkpoint block 0 and running a short CPU forward pass…";
+ try{const response=await fetch("/api/test/beta-connector-forward",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta connector forward pass";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -947,6 +958,140 @@ def gguf_connector_weight_load_test():
         log.error("Beta connector weight-loading test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-CONNECTOR-WEIGHT-LOAD-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+
+
+def _test_beta_connector_forward(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        import gc
+        import numpy as np
+        import torch
+        from gguf import GGUFReader, dequantize
+        import importlib.util
+    except ImportError as exc:
+        raise RuntimeError(f"Required beta forward-test dependency is unavailable: {exc.name}") from exc
+
+    runtime_path = Path(__file__).parent / "beta_runtime" / "embeddings_connector.py"
+    spec = importlib.util.spec_from_file_location("ltx23_beta_connector_forward", runtime_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load beta connector module")
+    runtime_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime_module)
+
+    reader = GGUFReader(str(path), mode="r")
+    tensor_map = {str(t.name): t for t in reader.tensors}
+    configs = {
+        "video": {"prefix": "video_embeddings_connector", "width": 4096, "heads": 32, "head_dim": 128},
+        "audio": {"prefix": "audio_embeddings_connector", "width": 2048, "heads": 32, "head_dim": 64},
+    }
+    modality_reports = {}
+    quantization_types = Counter()
+    sequence_length = 8
+
+    for modality, cfg in configs.items():
+        connector = runtime_module.StandaloneEmbeddings1DConnector(
+            attention_head_dim=cfg["head_dim"],
+            num_attention_heads=cfg["heads"],
+            num_layers=1,
+            positional_embedding_max_pos=(4096,),
+            num_learnable_registers=0,
+            apply_gated_attention=True,
+            dtype=torch.float32,
+            device=torch.device("cpu"),
+        )
+        state = connector.transformer_1d_blocks[0].state_dict()
+        loaded = 0
+        for runtime_name, parameter in state.items():
+            gguf_name = f"{cfg['prefix']}.transformer_1d_blocks.0.{runtime_name}"
+            tensor = tensor_map.get(gguf_name)
+            if tensor is None:
+                raise KeyError(f"Missing block-0 tensor: {gguf_name}")
+            elements = int(tensor.n_elements)
+            if elements * 4 > 320 * 1024 * 1024:
+                raise MemoryError(f"Tensor exceeds 320 MiB safety limit: {gguf_name}")
+            expected_shape = tuple(reversed([int(v) for v in tensor.shape])) if len(parameter.shape) == 2 else tuple(int(v) for v in tensor.shape)
+            if tuple(parameter.shape) != expected_shape:
+                raise ValueError(f"Shape mismatch for {gguf_name}: {tuple(parameter.shape)} != {expected_shape}")
+            decoded = dequantize(tensor.data, tensor.tensor_type)
+            if int(decoded.size) != elements or not np.isfinite(decoded).all():
+                raise ValueError(f"Invalid decoded payload: {gguf_name}")
+            source = np.asarray(decoded).reshape(expected_shape).copy()
+            source_tensor = torch.from_numpy(source).to(dtype=parameter.dtype)
+            with torch.no_grad():
+                parameter.copy_(source_tensor)
+            if not torch.isfinite(parameter).all().item():
+                raise ValueError(f"Non-finite loaded parameter: {gguf_name}")
+            quantization_types[getattr(tensor.tensor_type, "name", str(tensor.tensor_type))] += 1
+            loaded += 1
+            del source_tensor, source, decoded
+
+        generator = torch.Generator(device="cpu").manual_seed(2304)
+        hidden = torch.randn(
+            (1, sequence_length, cfg["width"]),
+            generator=generator,
+            dtype=torch.float32,
+            device="cpu",
+        )
+        with torch.inference_mode():
+            output, _ = connector(hidden)
+        expected_output_shape = (1, sequence_length, cfg["width"])
+        output_ok = (
+            tuple(output.shape) == expected_output_shape
+            and bool(torch.isfinite(output).all().item())
+        )
+        modality_reports[modality] = {
+            "block_index": 0,
+            "parameters_loaded": loaded,
+            "parameters_expected": len(state),
+            "input_shape": list(hidden.shape),
+            "output_shape": list(output.shape),
+            "output_finite": bool(torch.isfinite(output).all().item()),
+            "forward_ok": output_ok and loaded == len(state),
+        }
+        del output, hidden, state, connector
+        gc.collect()
+
+    del tensor_map, reader
+    gc.collect()
+    all_ok = all(item["forward_ok"] for item in modality_reports.values())
+    return {
+        "modalities": modality_reports,
+        "sequence_length": sequence_length,
+        "quantization_types": dict(sorted(quantization_types.items())),
+        "memory_mode": "CPU FP32 beta runtime; one actual checkpoint transformer block per modality; 8-token input; no CUDA",
+        "scope": "Load actual GGUF block-0 weights into beta runtime, execute attention/FFN/RoPE forward, validate output shape and finite values; registers and remaining 7 blocks are not executed in this smoke test",
+        "forward_ok": all_ok,
+    }
+
+
+@app.post("/api/test/beta-connector-forward")
+def beta_connector_forward_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _test_beta_connector_forward(path)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONNECTOR-FORWARD-001",
+            "result": "PASS" if report["forward_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta connector forward test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONNECTOR-FORWARD-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
