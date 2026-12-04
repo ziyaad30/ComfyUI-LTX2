@@ -16,7 +16,7 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 150 * 1024 * 1024
 
 VIDEO_VAE_CHECKPOINT = Path(
-    r"C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\vae\\ltx-2.3-22b-distilled_video_vae.safetensors"
+    r"C:\Users\User\PycharmProjects\pythonProject\models\vae\ltx-2.3-22b-distilled_video_vae.safetensors"
 )
 LAST_VIDEO_OUTPUT = None
 
@@ -541,6 +541,8 @@ def _run_spatial_video_preview(video_bytes: bytes):
                     stamp = packet.dts if packet.dts is not None else packet.pts
                     packet_items.append((float(stamp * packet_tb) if stamp is not None else 0.0, packet))
                     audio_copy_count += 1
+            if audio_present and audio_copy_count == 0:
+                raise RuntimeError("The source has an audio stream, but no audio packets could be copied into the preview.")
 
         for _, packet in sorted(packet_items, key=lambda item: item[0]):
             output_container.mux(packet)
