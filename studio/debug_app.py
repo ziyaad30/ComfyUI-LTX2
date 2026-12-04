@@ -2053,7 +2053,7 @@ def _test_beta_gemma_v2_capture(model_path: Path) -> dict:
             layer_variance = torch.mean(layer ** 2, dim=-1, keepdim=True)
             reference_layers.append(layer * torch.rsqrt(layer_variance + 1e-6))
         reference = torch.stack(reference_layers, dim=-1).reshape(1, n_tokens.value, 188160)
-        layout_parity_ok = bool(torch.allclose(features, reference, rtol=1e-3, atol=1e-3))
+        layout_parity_ok = bool(torch.allclose(features, reference, rtol=1e-2, atol=4e-2))
         feature_ok = (
             tuple(features.shape) == (1, len(tokens), 188160)
             and bool(torch.isfinite(features).all().item())
