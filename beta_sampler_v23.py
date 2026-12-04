@@ -321,6 +321,8 @@ class GGUFBlockWeights:
             v_cross_ss_ts = modulation["video_cross_scale_shift"]
             a_cross_ss_ts = modulation["audio_cross_scale_shift"]
             v_cross_gate_ts, a_cross_gate_ts = modulation["video_cross_gate"], modulation["audio_cross_gate"]
+            v_prompt_ts = modulation["video_prompt_timestep"]
+            a_prompt_ts = modulation["audio_prompt_timestep"]
             required = (
                 (v_ts, (batch, video_tokens, 9, VIDEO_DIM)),
                 (a_ts, (batch, audio_tokens, 9, AUDIO_DIM)),
@@ -328,6 +330,8 @@ class GGUFBlockWeights:
                 (a_cross_ss_ts, (batch, audio_tokens, 4, AUDIO_DIM)),
                 (v_cross_gate_ts, (batch, video_tokens, 1, VIDEO_DIM)),
                 (a_cross_gate_ts, (batch, audio_tokens, 1, AUDIO_DIM)),
+                (v_prompt_ts, (batch, 1, 2, VIDEO_DIM)),
+                (a_prompt_ts, (batch, 1, 2, AUDIO_DIM)),
             )
             for tensor, shape in required:
                 valid_shape = (
