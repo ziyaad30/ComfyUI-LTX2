@@ -510,10 +510,12 @@ def _run_spatial_video_preview(video_bytes: bytes):
             video_frame.time_base = video_time_base
             for packet in video_out.encode(video_frame):
                 stamp = packet.dts if packet.dts is not None else packet.pts
-                packet_items.append((float(stamp * packet.time_base), packet))
+                packet_tb = packet.time_base or video_out.time_base
+                packet_items.append((float(stamp * packet_tb), packet))
         for packet in video_out.encode(None):
             stamp = packet.dts if packet.dts is not None else packet.pts
-            packet_items.append((float(stamp * packet.time_base), packet))
+            packet_tb = packet.time_base or video_out.time_base
+            packet_items.append((float(stamp * packet_tb), packet))
         del output_frames
 
         audio_codec = None
