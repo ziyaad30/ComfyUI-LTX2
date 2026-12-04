@@ -191,6 +191,7 @@ def api_status():
         "engine_message": engine.status_message(),
         "settings": load_settings(),
         "active_job": active_job,
+        "conditioning_cache": engine.conditioning_cache_status(),
     })
 
 
