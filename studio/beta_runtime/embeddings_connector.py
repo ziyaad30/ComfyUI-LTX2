@@ -174,10 +174,11 @@ class StandaloneEmbeddings1DConnector(nn.Module):
             registers = torch.tile(
                 self.learnable_registers.to(hidden_states), (register_copies, 1)
             )
-            # Pad the prompt to the complete register tile count, retaining
-            # prompt tokens first and taking the register suffix from index 0.
+            # ComfyUI/Lightricks replaces the padded tail with the tiled
+            # learned-register sequence. Since the real prompt occupies the
+            # prefix, the appended registers begin at the matching token index.
             target_tokens = register_copies * self.num_learnable_registers
-            register_suffix = registers[: target_tokens - input_tokens]
+            register_suffix = registers[input_tokens:target_tokens]
             hidden_states = torch.cat(
                 (
                     hidden_states,
