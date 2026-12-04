@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -13,6 +14,9 @@ DEFAULT_GEMMA = r"C:/Users/User/PycharmProjects/pythonProject/models/clip/gemma-
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="[LTX23-PROJECTION-SCHEMA] %(levelname)s: %(message)s")
 log = logging.getLogger("LTX23ProjectionSchema")
+
+BETA_SAMPLER_PROGRESS = {"running": False, "percent": 0.0, "stage": "Ready", "step": "", "block": "", "elapsed": "", "eta_seconds": None}
+BETA_SAMPLER_PROGRESS_LOCK = threading.Lock()
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -58,7 +62,8 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="realPipelineRun" onclick="runBetaRealConditioningPipelineTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 conditioning</button>
 <button id="realRegisterRun" onclick="runBetaRealConditioningRegistersTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 + registers (1024 tokens)</button>
 <button id="cudaConditioningRun" onclick="runBetaCudaConditioningTest()" style="margin:8px 0 0 8px">Test production CUDA conditioning path</button>
-<button id="samplerRun" onclick="runBetaSamplerSmokeTest()" style="margin:8px 0 0 8px">Run actual 48-block CUDA sampler test</button>
+<button id="samplerRun" onclick="runBetaSamplerSmokeTest()" style="margin:8px 0 0 8px">Run actual 8-step CUDA sampler test</button>
+<div id="samplerProgress" style="margin-top:14px;display:none"><div style="display:flex;justify-content:space-between;gap:12px;font-size:13px;color:#bdc8d7"><strong id="samplerProgressStage">Preparing…</strong><span id="samplerProgressPct">0%</span></div><div style="height:10px;background:#0d1117;border-radius:8px;overflow:hidden;margin:8px 0"><div id="samplerProgressBar" style="height:100%;width:0%;background:#78a9e8;transition:width .2s"></div></div><div id="samplerProgressDetail" class="note">Waiting for sampler…</div></div>
 </section>
 <section class="panel"><strong>Beta VAE architecture compatibility</strong>
 <label for="betaVideoVae">LTX-2.3 video VAE checkpoint</label>
@@ -198,16 +203,18 @@ async function runBetaRealConditioningRegistersTest(){
  finally{button.disabled=false;button.textContent="Test real Gemma → V2 + registers (1024 tokens)";}
 }
 async function runBetaSamplerSmokeTest(){
- const button=document.getElementById("samplerRun"),report=document.getElementById("report");
- button.disabled=true;button.textContent="Running 48-block CUDA sampler…";
- report.textContent="Capturing the supplied prompt, then executing all 48 actual transformer blocks once with tiny in-memory AV latents. No VAE and no output files.";
+ const button=document.getElementById("samplerRun"),report=document.getElementById("report"),panel=document.getElementById("samplerProgress");
+ const stage=document.getElementById("samplerProgressStage"),pct=document.getElementById("samplerProgressPct"),bar=document.getElementById("samplerProgressBar"),detail=document.getElementById("samplerProgressDetail");
+ button.disabled=true;button.textContent="Running 8-step CUDA sampler…";panel.style.display="block";bar.style.width="0%";pct.textContent="0%";stage.textContent="Starting…";detail.textContent="Loading actual Gemma conditioning and preparing the 8-step AV sampler.";
+ report.textContent="Running eight complete denoising steps across all 48 actual transformer blocks per step. Tiny in-memory AV latents; no VAE or output files.";
+ let poller=null;
  try{
+  poller=setInterval(async()=>{try{const r=await fetch("/api/test/beta-cuda-sampler-progress");if(!r.ok)return;const p=await r.json();const value=Math.max(0,Math.min(100,Number(p.percent)||0));bar.style.width=value.toFixed(1)+"%";pct.textContent=value.toFixed(1)+"%";stage.textContent=p.stage||"Running…";detail.textContent=[p.step,p.block,p.elapsed,p.eta_seconds==null?"ETA calculating":"ETA "+Math.ceil(p.eta_seconds)+"s"].filter(Boolean).join(" · ");}catch(_){ }},500);
   const response=await fetch("/api/test/beta-cuda-sampler-smoke",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value,prompt:"A red boat crossing a calm lake."})});
-  const body=await response.text();let result;
-  try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
-  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
- }catch(error){fullReport=String(error);report.textContent=fullReport;}
- finally{button.disabled=false;button.textContent="Run actual 48-block CUDA sampler test";}
+  const body=await response.text();let result;try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;bar.style.width=result.result==="PASS"?"100%":bar.style.width;pct.textContent=result.result==="PASS"?"100%":pct.textContent;stage.textContent=result.result==="PASS"?"Completed":"Test failed";detail.textContent="8 steps · 384 transformer block executions · "+(result.total_seconds||"?")+"s total";
+ }catch(error){fullReport=String(error);report.textContent=fullReport;stage.textContent="Test failed";detail.textContent=String(error);}
+ finally{if(poller!==null)clearInterval(poller);button.disabled=false;button.textContent="Run actual 8-step CUDA sampler test";}
 }
 async function runBetaCudaConditioningTest(){
  const button=document.getElementById("cudaConditioningRun"),report=document.getElementById("report");
@@ -2628,8 +2635,16 @@ def beta_cuda_conditioning_test():
             gc_module.collect()
 
 
+@app.get("/api/test/beta-cuda-sampler-progress")
+def beta_cuda_sampler_progress():
+    with BETA_SAMPLER_PROGRESS_LOCK:
+        return jsonify(dict(BETA_SAMPLER_PROGRESS))
+
+
 @app.post("/api/test/beta-cuda-sampler-smoke")
 def beta_cuda_sampler_smoke_test():
+    with BETA_SAMPLER_PROGRESS_LOCK:
+        BETA_SAMPLER_PROGRESS.update({"running": True, "percent": 0.0, "stage": "Loading models and Gemma conditioning", "step": "", "block": "", "elapsed": "", "eta_seconds": None})
     """Run real Gemma conditioning and one complete 48-block CUDA denoising pass."""
     started = time.perf_counter()
     try:
@@ -2677,6 +2692,8 @@ def beta_cuda_sampler_smoke_test():
             runtime_model, handle, "LTX-2.3 beta diagnostic sampler"
         )
         schema = sampler_module.validate_checkpoint_schema(handle)
+        with BETA_SAMPLER_PROGRESS_LOCK:
+            BETA_SAMPLER_PROGRESS.update({"stage": "Running Gemma and V2 conditioning", "percent": 0.0})
         conditioning = conditioning_module.encode_prompt_v23(
             prompt=prompt,
             gemma_path=str(gemma_path),
@@ -2700,11 +2717,9 @@ def beta_cuda_sampler_smoke_test():
         }
         progress_events = []
         def progress(event):
-            progress_events.append({
-                "step": event.get("step"),
-                "block": event.get("block"),
-                "percent": event.get("percent"),
-            })
+            progress_events.append({"step": event.get("step"), "block": event.get("block"), "percent": event.get("percent")})
+            with BETA_SAMPLER_PROGRESS_LOCK:
+                BETA_SAMPLER_PROGRESS.update({"stage": "Transformer execution", "percent": float(event.get("percent", 0.0)), "step": event.get("step", ""), "block": event.get("block", ""), "elapsed": event.get("elapsed", ""), "eta_seconds": event.get("eta_seconds")})
 
         sampled_video, sampled_audio = sampler_module.sample_block_swap(
             native_model=native_runtime,
@@ -2716,7 +2731,7 @@ def beta_cuda_sampler_smoke_test():
             causal_temporal_positioning=False,
             working_set_trim_interval=15,
             progress_callback=progress,
-            steps=1,
+            steps=8,
         )
         torch.cuda.synchronize()
         video = sampled_video["samples"]
@@ -2732,13 +2747,16 @@ def beta_cuda_sampler_smoke_test():
         if not any(item.get("block") == "48/48" for item in progress_events):
             raise RuntimeError("Sampler did not report completion of transformer block 48/48")
 
+        with BETA_SAMPLER_PROGRESS_LOCK:
+            BETA_SAMPLER_PROGRESS.update({"running": False, "percent": 100.0, "stage": "Completed", "step": "8/8", "block": "48/48", "elapsed": f"{time.perf_counter() - started:.1f}s", "eta_seconds": 0})
         return jsonify({
-            "test_id": "LTX23-BETA-CUDA-48BLOCK-SAMPLER-SMOKE-001",
+            "test_id": "LTX23-BETA-CUDA-8STEP-SAMPLER-001",
             "result": "PASS",
             "prompt": prompt,
             "transformer_blocks_validated": schema["blocks_ok"],
             "transformer_blocks_executed": 48,
-            "denoising_steps": 1,
+            "denoising_steps": 8,
+            "transformer_block_executions": 384,
             "sampler_progress_events": len(progress_events),
             "video_latent_shape": list(video.shape),
             "audio_latent_shape": list(audio.shape),
@@ -2748,15 +2766,17 @@ def beta_cuda_sampler_smoke_test():
             "audio_latent_rms": round(float(audio.float().square().mean().sqrt().item()), 6),
             "peak_cuda_allocated_mb": round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1),
             "memory_mode": "Actual Gemma V2 conditioning; actual GGUF 48-block AV transformer; CUDA block-swapped weights; tiny synthetic latents; CPU fallback disabled",
-            "scope": "Executes every actual LTX-2.3 transformer block once and performs one Euler AV latent update. Diagnostic smoke test only; not a quality-generation test. No VAE decode or output files.",
+            "scope": "Executes all 48 actual LTX-2.3 transformer blocks for the complete 8-step distilled schedule and performs eight Euler AV latent updates on tiny synthetic latents. Diagnostic sampler validation only; no VAE decode or output files.",
             "total_seconds": round(time.perf_counter() - started, 3),
             "disk_writes": False,
             "production_files_modified": False,
         })
     except Exception as exc:
-        log.exception("Beta CUDA 48-block sampler smoke test failed")
+        log.error("Beta CUDA 8-step sampler test failed: %s: %s", type(exc).__name__, exc)
+        with BETA_SAMPLER_PROGRESS_LOCK:
+            BETA_SAMPLER_PROGRESS.update({"running": False, "stage": "Failed", "error": f"{type(exc).__name__}: {exc}"})
         return jsonify({
-            "test_id": "LTX23-BETA-CUDA-48BLOCK-SAMPLER-SMOKE-001",
+            "test_id": "LTX23-BETA-CUDA-8STEP-SAMPLER-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
@@ -2779,4 +2799,4 @@ def beta_cuda_sampler_smoke_test():
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5555, debug=False, threaded=False)
+    app.run(host="127.0.0.1", port=5555, debug=False, threaded=True)
