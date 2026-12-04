@@ -869,7 +869,7 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         "max_source_frames": None if refinement_prompt else 25,
         "requested_frames": int(requested_frames) if refinement_prompt and requested_frames is not None else None,
         "refinement_steps_requested": int(refinement_steps) if refinement_prompt else None,
-        "max_input_side": 512,
+        "input_resize": "none; edge-pad to VAE alignment, then crop decoded output to exactly 2x source dimensions",
         "normalization": "VAE un_normalize -> upscaler -> VAE normalize",
         "audio_mode": "packet copy; no audio re-encoding",
         "disk_writes": 0,
@@ -932,17 +932,24 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         decoded_frames = decoded_frames[:valid_count]
         _set_video_progress("Preparing frames", 8, f"Prepared {valid_count} frames at {source_width}×{source_height} source resolution.")
 
-        scale = min(1.0, 512.0 / max(source_width, source_height))
-        target_width = max(64, int(source_width * scale) // 32 * 32)
-        target_height = max(64, int(source_height * scale) // 32 * 32)
+        # LTX VAE requires spatial dimensions aligned to 32 pixels. Preserve
+        # every source pixel: edge-pad only the right/bottom, then crop the
+        # decoded 2x result back to exactly twice the original dimensions.
+        target_width = max(64, ((source_width + 31) // 32) * 32)
+        target_height = max(64, ((source_height + 31) // 32) * 32)
+        pad_right = target_width - source_width
+        pad_bottom = target_height - source_height
         prepared = []
         for frame in decoded_frames:
-            image = Image.fromarray(frame, mode="RGB")
-            image = ImageOps.fit(
-                image, (target_width, target_height),
-                method=Image.Resampling.LANCZOS, centering=(0.5, 0.5)
-            )
-            prepared.append(np.asarray(image, dtype=np.uint8))
+            if frame.shape[1] != source_width or frame.shape[0] != source_height:
+                raise RuntimeError("Decoded frame dimensions changed within the source video.")
+            if pad_right or pad_bottom:
+                frame = np.pad(
+                    frame,
+                    ((0, pad_bottom), (0, pad_right), (0, 0)),
+                    mode="edge",
+                )
+            prepared.append(frame)
         pixels = torch.from_numpy(np.stack(prepared)).to(dtype=torch.float32)
         pixels = pixels.permute(3, 0, 1, 2).unsqueeze(0).div_(255.0)
         pixels = pixels.mul_(2.0).sub_(1.0)
@@ -952,6 +959,8 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             "audio_present": audio_present,
             "source_resolution": [source_width, source_height],
             "vae_input_resolution": [target_width, target_height],
+            "vae_alignment_padding": {"right": pad_right, "bottom": pad_bottom},
+            "expected_output_resolution": [source_width * 2, source_height * 2],
             "frames_processed": valid_count,
             "frame_rate": f"{frame_rate.numerator}/{frame_rate.denominator}",
         })
@@ -1053,10 +1062,17 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
                 with Image.open(io.BytesIO(start_image_bytes)) as source_image:
                     source_image = ImageOps.exif_transpose(source_image).convert("RGB")
                     source_image = ImageOps.fit(
-                        source_image, (target_width * 2, target_height * 2),
+                        source_image, (source_width * 2, source_height * 2),
                         method=Image.Resampling.LANCZOS, centering=(0.5, 0.5)
                     )
-                    start_pixels = torch.from_numpy(np.asarray(source_image, dtype=np.uint8).copy())
+                    start_array = np.asarray(source_image, dtype=np.uint8)
+                    if pad_right or pad_bottom:
+                        start_array = np.pad(
+                            start_array,
+                            ((0, pad_bottom * 2), (0, pad_right * 2), (0, 0)),
+                            mode="edge",
+                        )
+                    start_pixels = torch.from_numpy(start_array.copy())
                 start_pixels = start_pixels.to(dtype=torch.float32).unsqueeze(0).div_(255.0)
                 start_image_latent = vae.encode(start_pixels).contiguous()
                 expected_start_shape = (1, 128, 1, target_height // 16, target_width // 16)
@@ -1109,10 +1125,17 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             raise RuntimeError(f"Unexpected decoded video shape: {tuple(decoded.shape)}")
         if not bool(torch.isfinite(decoded).all().item()):
             raise RuntimeError("VAE decoder produced NaN or Inf.")
+        decoded_padded_shape = list(decoded.shape)
+        decoded = decoded[:, :, :source_height * 2, :source_width * 2, :]
         output_frames = decoded[0].clamp(0.0, 1.0).mul(255.0).round().to(torch.uint8).numpy()
         output_height, output_width = output_frames.shape[1:3]
-        report["decoded_video_shape"] = list(decoded.shape)
+        report["decoded_video_padded_shape"] = decoded_padded_shape
         report["output_resolution"] = [output_width, output_height]
+        if [output_width, output_height] != [source_width * 2, source_height * 2]:
+            raise RuntimeError(
+                f"2x output resolution mismatch: got {output_width}x{output_height}; "
+                f"expected {source_width * 2}x{source_height * 2}."
+            )
         del decoded, latent_upscaled
         vae.close()
         vae = None
