@@ -208,30 +208,35 @@ def _inspect_gguf_connector_schema(path: Path) -> dict:
     tensor_map = {str(t.name): t for t in reader.tensors}
     results = {}
     all_ok = True
+
     for group, (prefix, width) in prefixes.items():
         block_data = {}
         register_name = f"{prefix}.learnable_registers"
         register = tensor_map.get(register_name)
         register_shape = [int(v) for v in register.shape] if register is not None else None
+        marker = prefix + ".transformer_1d_blocks."
         for name, tensor in tensor_map.items():
-            marker = prefix + ".transformer_1d_blocks."
             if not name.startswith(marker):
                 continue
             tail = name[len(marker):]
             block_text, sep, suffix = tail.partition(".")
-            if not sep or not block_text.isdigit():
-                continue
-            block_data.setdefault(int(block_text), {})[suffix] = tensor
+            if sep and block_text.isdigit():
+                block_data.setdefault(int(block_text), {})[suffix] = tensor
 
-        block_reports = []
-        group_ok = register_shape == [width, 128] and sorted(block_data) == list(range(8))
+        missing_counts = {}
+        unexpected_counts = {}
+        shape_mismatches = {}
+        blocks_ok = 0
+        checked_blocks = sorted(block_data)
         for block_index in range(8):
             tensors = block_data.get(block_index, {})
-            shape_errors = []
-            missing_keys = sorted(set(expected_suffixes) - set(tensors))
-            unexpected_keys = sorted(set(tensors) - set(expected_suffixes))
-            if missing_keys or unexpected_keys:
-                shape_errors.append("tensor_key_set")
+            missing = set(expected_suffixes) - set(tensors)
+            unexpected = set(tensors) - set(expected_suffixes)
+            for key in missing:
+                missing_counts[key] = missing_counts.get(key, 0) + 1
+            for key in unexpected:
+                unexpected_counts[key] = unexpected_counts.get(key, 0) + 1
+            block_ok = not missing and not unexpected and len(tensors) == 16
             for suffix, expected_shape in expected_suffixes.items():
                 tensor = tensors.get(suffix)
                 if tensor is None:
@@ -239,25 +244,27 @@ def _inspect_gguf_connector_schema(path: Path) -> dict:
                 actual = [int(v) for v in tensor.shape]
                 expected = expected_shape(width)
                 if actual != expected:
-                    shape_errors.append(suffix)
-            block_ok = not shape_errors and len(tensors) == 16
-            group_ok = group_ok and block_ok
-            block_reports.append({
-                "block": block_index,
-                "tensor_count": len(tensors),
-                "shape_schema_ok": block_ok,
-                **({"shape_errors": shape_errors[:4]} if shape_errors else {}),
-                **({"missing_keys": missing_keys[:8]} if missing_keys else {}),
-                **({"unexpected_keys": unexpected_keys[:8]} if unexpected_keys else {}),
-                **({"actual_keys_sample": sorted(tensors)[:8]} if missing_keys or unexpected_keys else {}),
-            })
+                    entry = shape_mismatches.setdefault(
+                        suffix, {"expected": expected, "actual_example": actual, "blocks_affected": 0}
+                    )
+                    entry["blocks_affected"] += 1
+                    block_ok = False
+            if block_ok:
+                blocks_ok += 1
+
+        register_ok = register_shape == [width, 128]
+        group_ok = register_ok and checked_blocks == list(range(8)) and blocks_ok == 8
         results[group] = {
             "width": width,
             "register_shape": register_shape,
-            "register_shape_ok": register_shape == [width, 128],
+            "register_shape_ok": register_ok,
             "block_count": len(block_data),
-            "blocks": block_reports,
+            "blocks_checked": len(checked_blocks),
+            "blocks_ok": blocks_ok,
             "schema_ok": group_ok,
+            **({"missing_keys": [{"key": k, "blocks": v} for k, v in sorted(missing_counts.items())[:4]]} if missing_counts else {}),
+            **({"unexpected_keys": [{"key": k, "blocks": v} for k, v in sorted(unexpected_counts.items())[:4]]} if unexpected_counts else {}),
+            **({"shape_mismatches": [{"key": k, **v} for k, v in sorted(shape_mismatches.items())[:4]]} if shape_mismatches else {}),
         }
         all_ok = all_ok and group_ok
 
