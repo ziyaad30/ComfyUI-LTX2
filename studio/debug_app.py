@@ -1825,9 +1825,10 @@ def beta_gemma_v2_capture_test():
     started = time.perf_counter()
     try:
         payload = request.get_json(silent=True) or {}
-        model_path = Path(str(payload.get("gemma_path", "")).strip()).expanduser()
-        if not str(model_path):
+        model_value = str(payload.get("gemma_path", "")).strip()
+        if not model_value:
             raise ValueError("Enter the local Gemma GGUF path")
+        model_path = Path(model_value).expanduser()
         report = _test_beta_gemma_v2_capture(model_path)
         return jsonify({
             "test_id": "LTX23-BETA-GEMMA-V2-CAPTURE-001",
