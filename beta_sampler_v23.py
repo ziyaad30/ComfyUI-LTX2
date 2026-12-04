@@ -911,7 +911,9 @@ class LTX2GenerationCancelled(Exception):
 
 def _validate_global_adaln(handle, prefix, width, coefficient):
     """Validate one global timestep AdaLN MLP from the GGUF header."""
-    reader = handle.reader
+    # The sampler uses LTX2GGUFHandle, which exposes tensor_info/tensor_data;
+    # its underlying gguf.GGUFReader does not.
+    reader = handle
     expected = (
         (f"{prefix}.emb.timestep_embedder.linear_1", 256, width),
         (f"{prefix}.emb.timestep_embedder.linear_2", width, width),
