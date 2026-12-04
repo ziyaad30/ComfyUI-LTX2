@@ -29,6 +29,10 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <h1>LTX-2.3 · V2 Projection Schema Test</h1>
 <p class="sub">Validates the LTX-2.3 V2 dual-projection schema from the safetensors header only. No Gemma inference, CUDA, tensor payload loading, or production changes.</p>
 <section class="panel">
+<label for="gemma">LTX-2.3 Gemma GGUF</label>
+<input id="gemma" placeholder="Enter the local Gemma 3 19B GGUF path">
+<p class="note">Runs a short real Gemma prompt, captures all 49 hidden layers, and validates V2 feature preparation. Uses 15 GPU layers; no projection weights or connector blocks are loaded in this isolated test.</p>
+<button id="gemmaRun" onclick="runBetaGemmaCaptureTest()">Test real Gemma V2 capture</button>
 <label for="connector">LTX-2.3 embeddings connector checkpoint</label>
 <input id="connector" value="C:/Users/User/PycharmProjects/pythonProject/models/clip/ltx-2.3-22b-distilled_embeddings_connectors.safetensors">
 <p class="note">Checks model_version and the exact video/audio projection keys, shapes, and BF16 dtype. No full tensor listing.</p>
@@ -175,6 +179,16 @@ async function runBetaProjectionTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta V2 projections";}
+}
+async function runBetaGemmaCaptureTest(){
+ const button=document.getElementById("gemmaRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running real Gemma capture…";report.textContent="Loading Gemma GGUF and capturing 49 hidden layers…";
+ try{const response=await fetch("/api/test/beta-gemma-v2-capture",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test real Gemma V2 capture";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -1710,6 +1724,123 @@ def beta_conditioning_pipeline_test():
         log.error("Beta conditioning pipeline failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-CONDITIONING-PIPELINE-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+
+def _test_beta_gemma_v2_capture(model_path: Path) -> dict:
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Gemma GGUF not found: {model_path}")
+    try:
+        import ctypes
+        import gc
+        import numpy as np
+        import torch
+        import torch.nn.functional as F
+        from llama_cpp import Llama, llama_cpp as binding
+    except ImportError as exc:
+        raise RuntimeError(f"Gemma capture dependency unavailable: {exc.name}") from exc
+
+    if not hasattr(binding, "llama_get_gemma3_layer_outputs"):
+        raise RuntimeError("Installed llama_cpp is missing llama_get_gemma3_layer_outputs")
+    torch.set_num_threads(min(2, torch.get_num_threads()))
+    prompt = "A red boat crossing a calm lake."
+    llm = None
+    try:
+        llm = Llama(
+            model_path=str(model_path),
+            n_gpu_layers=15,
+            n_ctx=256,
+            n_batch=64,
+            logits_all=True,
+            use_mmap=True,
+            verbose=False,
+        )
+        tokens = llm.tokenize(prompt.encode("utf-8"), add_bos=True)
+        if not tokens:
+            raise RuntimeError("Gemma tokenizer returned no tokens")
+        llm.reset()
+        llm.eval(tokens)
+        n_layers, n_tokens, n_embd = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32()
+        ptr = binding.llama_get_gemma3_layer_outputs(
+            llm._ctx.ctx,
+            ctypes.byref(n_layers),
+            ctypes.byref(n_tokens),
+            ctypes.byref(n_embd),
+        )
+        actual = (n_layers.value, n_tokens.value, n_embd.value)
+        expected = (49, len(tokens), 3840)
+        if not ptr:
+            raise RuntimeError("Native Gemma layer capture returned NULL")
+        if actual != expected:
+            raise ValueError(f"Gemma capture shape {actual}; expected {expected}")
+        count = n_layers.value * n_tokens.value * n_embd.value
+        captured = np.ctypeslib.as_array(ptr, shape=(count,))
+        states_np = captured.reshape(n_tokens.value, n_layers.value, n_embd.value).copy()
+        del captured
+        if not np.isfinite(states_np).all():
+            raise ValueError("Gemma hidden states contain NaN or Inf")
+        states = torch.from_numpy(states_np).to(dtype=torch.bfloat16)
+        # V2: RMS-normalize each token/layer across the 3840-wide hidden dimension,
+        # then concatenate the 49 layer vectors in layer order.
+        states = states.permute(0, 1, 2).contiguous()
+        variance = torch.mean(states ** 2, dim=-1, keepdim=True)
+        normalized = states * torch.rsqrt(variance + 1e-6)
+        features = normalized.reshape(1, n_tokens.value, 188160)
+        feature_ok = (
+            tuple(features.shape) == (1, len(tokens), 188160)
+            and bool(torch.isfinite(features).all().item())
+        )
+        report = {
+            "prompt_tokens": len(tokens),
+            "captured_layers": n_layers.value,
+            "hidden_width": n_embd.value,
+            "native_capture_shape": list(actual),
+            "v2_feature_shape": list(features.shape),
+            "capture_finite": True,
+            "v2_feature_finite": bool(torch.isfinite(features).all().item()),
+            "v2_feature_preparation_ok": feature_ok,
+            "memory_mode": "Actual Gemma GGUF inference; 15 GPU layers; mmap; CPU BF16 V2 feature preparation; no projection/connector weights loaded",
+            "scope": "Run a short real Gemma prompt, capture all 49 native hidden layers, and validate per-layer/token RMS normalization and 188160-wide V2 feature assembly. Aggregate projections and connector stacks are intentionally excluded.",
+        }
+        del features, normalized, variance, states, states_np
+        gc.collect()
+        if not feature_ok:
+            raise ValueError("V2 feature preparation returned invalid shape or values")
+        return report
+    finally:
+        if llm is not None:
+            llm.close()
+            del llm
+        gc.collect()
+
+
+@app.post("/api/test/beta-gemma-v2-capture")
+def beta_gemma_v2_capture_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        model_path = Path(str(payload.get("gemma_path", "")).strip()).expanduser()
+        if not str(model_path):
+            raise ValueError("Enter the local Gemma GGUF path")
+        report = _test_beta_gemma_v2_capture(model_path)
+        return jsonify({
+            "test_id": "LTX23-BETA-GEMMA-V2-CAPTURE-001",
+            "result": "PASS" if report["v2_feature_preparation_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta Gemma V2 capture test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-GEMMA-V2-CAPTURE-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
