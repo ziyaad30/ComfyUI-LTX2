@@ -854,15 +854,30 @@ def sample_block_swap(
         if cancel_event is not None and cancel_event.is_set():
             raise LTX2GenerationCancelled("Generation interrupted by user")
 
+    sampler_work_started = None
+
     def report_progress(step_index, block_index, label):
         if progress_callback is None:
             return
+        completed_units = step_index * 48 + block_index
+        total_units = int(steps) * 48
+        eta_seconds = None
+        if sampler_work_started is not None and completed_units > 0:
+            sampler_elapsed = time.perf_counter() - sampler_work_started
+            eta_seconds = max(
+                0.0,
+                (sampler_elapsed / completed_units) * (total_units - completed_units),
+            )
         progress_callback({
-            "percent": ((step_index * 48 + block_index) / (int(steps) * 48)) * 100.0,
+            "percent": (completed_units / total_units) * 100.0,
             "step": f"{step_index + 1}/{int(steps)}",
             "block": f"{block_index}/48",
             "label": label,
             "elapsed": f"{time.perf_counter() - started:.1f}s",
+            "eta_phase": "sampling",
+            "eta_seconds": eta_seconds,
+            "completed_units": completed_units,
+            "total_units": total_units,
         })
 
     check_cancelled()
@@ -939,6 +954,8 @@ def sample_block_swap(
             vo,ao=video_hidden,audio_hidden
             block_group_times = []
             block_group_started = time.perf_counter()
+            if sampler_work_started is None:
+                sampler_work_started = time.perf_counter()
             for bi in range(48):
                 check_cancelled()
                 bw=BlockSwapGGUFBlockWeights(handle,bi,staging_pool)
