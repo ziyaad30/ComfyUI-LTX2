@@ -278,12 +278,12 @@ def api_generate():
     try:
         steps = int(payload.get("steps", 8))
     except (TypeError, ValueError):
-        return jsonify({"error": "The LTX-2.3 Distilled sampler supports 4–8 steps."}), 400
-    if not 4 <= steps <= 8:
+        return jsonify({"error": "Sampling steps must be a positive integer (1–50)."}), 400
+    if not 1 <= steps <= 50:
         return jsonify({
             "error": (
-                "The LTX-2.3 Distilled sampler supports 4–8 steps. "
-                "Dev GGUF needs its separate 20+ step schedule."
+                "Sampling steps must be a positive integer (1–50). "
+                "The current beta sampler supports up to 50 steps."
             )
         }), 400
     payload["steps"] = steps
