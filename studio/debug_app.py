@@ -44,6 +44,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="runtimeRun" onclick="runRuntimeCompatibilityTest()" style="margin:8px 0 0">Compare standalone runtime</button>
 <button id="mappingRun" onclick="runConnectorMappingTest()" style="margin:8px 0 0 8px">Validate GGUF weight mapping</button>
 <button id="payloadRun" onclick="runConnectorPayloadTest()" style="margin:8px 0 0 8px">Dequantize connector payloads</button>
+<button id="loadRun" onclick="runConnectorLoadTest()" style="margin:8px 0 0 8px">Test beta weight loading</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -109,6 +110,16 @@ async function runConnectorPayloadTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Dequantize connector payloads";}
+}
+async function runConnectorLoadTest(){
+ const button=document.getElementById("loadRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Testing beta weight loading…";report.textContent="Loading each connector block on CPU, one block at a time…";
+ try{const response=await fetch("/api/test/gguf-connector-weight-load",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta weight loading";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -782,6 +793,160 @@ def gguf_connector_payload_test():
         log.error("GGUF connector payload validation failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-GGUF-CONNECTOR-PAYLOAD-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+
+
+def _test_beta_connector_weight_loading(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        import gc
+        import numpy as np
+        import torch
+        from gguf import GGUFReader, dequantize
+        import importlib.util
+    except ImportError as exc:
+        raise RuntimeError(f"Required beta loading dependency is unavailable: {exc.name}") from exc
+
+    runtime_path = Path(__file__).parent / "beta_runtime" / "embeddings_connector.py"
+    spec = importlib.util.spec_from_file_location("ltx23_beta_weight_load_diagnostic", runtime_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load beta connector module")
+    runtime_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime_module)
+
+    reader = GGUFReader(str(path), mode="r")
+    tensor_map = {str(t.name): t for t in reader.tensors}
+    configs = {
+        "video": {"prefix": "video_embeddings_connector", "width": 4096, "heads": 32, "head_dim": 128},
+        "audio": {"prefix": "audio_embeddings_connector", "width": 2048, "heads": 32, "head_dim": 64},
+    }
+    max_tensor_bytes = 320 * 1024 * 1024
+    modality_reports = {}
+    total_loaded = 0
+    quantization_types = Counter()
+
+    for modality, cfg in configs.items():
+        prefix = cfg["prefix"]
+        loaded = 0
+        blocks_ok = 0
+        block_failures = []
+        for block_index in range(8):
+            block = runtime_module._TransformerBlock1D(
+                cfg["width"], cfg["heads"], cfg["head_dim"],
+                apply_gated_attention=True, dtype=torch.float16, device=torch.device("cpu"),
+            )
+            state = block.state_dict()
+            block_ok = True
+            for runtime_name, parameter in state.items():
+                gguf_name = f"{prefix}.transformer_1d_blocks.{block_index}.{runtime_name}"
+                tensor = tensor_map.get(gguf_name)
+                if tensor is None:
+                    block_ok = False
+                    if len(block_failures) < 2:
+                        block_failures.append({"block": block_index, "issue": "missing tensor"})
+                    continue
+                elements = int(tensor.n_elements)
+                output_bytes = elements * 4
+                if output_bytes > max_tensor_bytes:
+                    raise MemoryError(f"Tensor exceeds 320 MiB safety limit: {gguf_name}")
+                expected_shape = tuple(reversed([int(v) for v in tensor.shape])) if len(parameter.shape) == 2 else tuple(int(v) for v in tensor.shape)
+                if tuple(parameter.shape) != expected_shape:
+                    block_ok = False
+                    if len(block_failures) < 2:
+                        block_failures.append({"block": block_index, "issue": "shape mismatch"})
+                    continue
+                decoded = dequantize(tensor.data, tensor.tensor_type)
+                if int(decoded.size) != elements or not np.isfinite(decoded).all():
+                    del decoded
+                    block_ok = False
+                    if len(block_failures) < 2:
+                        block_failures.append({"block": block_index, "issue": "invalid payload"})
+                    continue
+                source = np.asarray(decoded).reshape(expected_shape)
+                source_tensor = torch.from_numpy(source.copy()).to(dtype=parameter.dtype)
+                with torch.no_grad():
+                    parameter.copy_(source_tensor)
+                if not torch.isfinite(parameter).all().item():
+                    block_ok = False
+                    if len(block_failures) < 2:
+                        block_failures.append({"block": block_index, "issue": "loaded parameter is non-finite"})
+                quantization_types[getattr(tensor.tensor_type, "name", str(tensor.tensor_type))] += 1
+                loaded += 1
+                del source_tensor, source, decoded
+            if block_ok and loaded >= (block_index + 1) * 16:
+                blocks_ok += 1
+            del state, block
+            gc.collect()
+
+        register_name = f"{prefix}.learnable_registers"
+        register = tensor_map.get(register_name)
+        register_ok = False
+        if register is not None:
+            register_shape = (128, cfg["width"])
+            if tuple(reversed([int(v) for v in register.shape])) == register_shape:
+                decoded = dequantize(register.data, register.tensor_type)
+                if int(decoded.size) == 128 * cfg["width"] and np.isfinite(decoded).all():
+                    values = torch.from_numpy(np.asarray(decoded).reshape(register_shape).copy()).to(torch.float16)
+                    register_ok = bool(torch.isfinite(values).all().item())
+                    quantization_types[getattr(register.tensor_type, "name", str(register.tensor_type))] += 1
+                    loaded += 1
+                    del values, decoded
+                else:
+                    del decoded
+        modality_ok = blocks_ok == 8 and register_ok and loaded == 129
+        modality_reports[modality] = {
+            "blocks_loaded_ok": blocks_ok,
+            "blocks_expected": 8,
+            "parameters_loaded": loaded,
+            "parameters_expected": 129,
+            "register_loaded_ok": register_ok,
+            "loading_ok": modality_ok,
+            **({"failure_examples": block_failures} if block_failures else {}),
+        }
+        total_loaded += loaded
+        gc.collect()
+
+    del tensor_map, reader
+    gc.collect()
+    all_ok = all(item["loading_ok"] for item in modality_reports.values())
+    return {
+        "modalities": modality_reports,
+        "parameters_loaded": total_loaded,
+        "parameters_expected": 258,
+        "quantization_types": dict(sorted(quantization_types.items())),
+        "memory_mode": "CPU FP16 beta runtime; one transformer block instantiated and loaded at a time; no CUDA",
+        "scope": "Actual GGUF dequantization, orientation conversion, parameter copy, and finite-value validation for every beta connector parameter",
+        "weight_loading_ok": all_ok and total_loaded == 258,
+    }
+
+
+@app.post("/api/test/gguf-connector-weight-load")
+def gguf_connector_weight_load_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _test_beta_connector_weight_loading(path)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONNECTOR-WEIGHT-LOAD-001",
+            "result": "PASS" if report["weight_loading_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta connector weight-loading test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONNECTOR-WEIGHT-LOAD-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
