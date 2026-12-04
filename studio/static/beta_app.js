@@ -2,7 +2,7 @@ const byId = (id) => document.getElementById(id);
 
 const INPUT_STORAGE_KEY = "ltx23-beta-studio:last-inputs:v3";
 const PERSISTED_INPUTS = [
-  "prompt", "duration", "fps", "frames", "width", "height", "seed",
+  "prompt", "steps", "duration", "fps", "frames", "width", "height", "seed",
   "gguf_path", "gemma_model_path", "connector_path",
   "video_vae_path", "audio_vae_path",
   "i2v-prompt", "i2v-strength", "i2v-duration", "i2v-fps",

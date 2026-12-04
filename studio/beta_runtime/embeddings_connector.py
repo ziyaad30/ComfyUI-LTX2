@@ -192,9 +192,17 @@ class StandaloneEmbeddings1DConnector(nn.Module):
         )
         for block in self.transformer_1d_blocks:
             if execution_device is not None:
+                if hidden_states.device != execution_device:
+                    raise RuntimeError(
+                        f"Connector input is on {hidden_states.device}; expected {execution_device}"
+                    )
                 block.to(device=execution_device, dtype=hidden_states.dtype)
+                if any(parameter.device != execution_device for parameter in block.parameters()):
+                    raise RuntimeError("Connector block failed to move to its requested execution device")
             hidden_states = block(hidden_states, attention_mask, matrix)
             if execution_device is not None:
+                if hidden_states.device != execution_device:
+                    raise RuntimeError("Connector block executed without preserving the requested device")
                 block.to(device="cpu")
                 if execution_device.type == "cuda":
                     torch.cuda.empty_cache()

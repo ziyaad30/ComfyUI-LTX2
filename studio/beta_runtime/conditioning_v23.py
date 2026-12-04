@@ -226,6 +226,11 @@ def encode_prompt_v23(
                 raise RuntimeError(f"{modality} connector output shape/mask is invalid")
             if conditioned.device.type != "cuda" or not bool(torch.isfinite(conditioned).all().item()):
                 raise RuntimeError(f"{modality} connector output is not finite CUDA data")
+            print(
+                f"[LTX-2.3 BETA] {modality} connector execution=CUDA "
+                f"weights=CPU-staged/block-swapped dtype={conditioned.dtype} "
+                f"shape={tuple(conditioned.shape)}"
+            )
             outputs[modality] = conditioned.contiguous()
             del projected, connector, conditioned
             torch.cuda.empty_cache()
