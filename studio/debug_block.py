@@ -348,10 +348,11 @@ class DoubleBufferedPrefetch:
                 raise RuntimeError(f"Prefetch pipeline lost block {block_index}.")
             self._enqueue(block_index, 0)
         item = self.pending.pop(block_index)
-        if item["ready"].query():
-            self.metrics["blocks_ready_before_use"] += 1
-        else:
-            self.metrics["blocks_still_transferring_at_use"] += 1
+        if block_index > 0:
+            if item["ready"].query():
+                self.metrics["blocks_ready_before_use"] += 1
+            else:
+                self.metrics["blocks_still_transferring_at_use"] += 1
         torch.cuda.current_stream().wait_event(item["ready"])
         block = item["block"]
         original_forward = block.forward
@@ -478,7 +479,6 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
             def progress(event):
                 pct = percent_start + (float(event.get("percent", 0.0)) / 100.0) * percent_span
                 update_state(
-                    status="running",
                     stage=f"{name} · step {event.get('step', '—')} · block {event.get('block', '—')}",
                     percent=round(pct, 1),
                     detail=str(event.get("label", "Processing transformer blocks")),
@@ -512,6 +512,8 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
                 "audio_output": audio_cpu,
             }
 
+        if cancel_event.is_set():
+            raise sampler.LTX2GenerationCancelled("Stopped before sequential baseline.")
         update_state(status="running", stage="Sequential baseline", percent=4, detail="Running the existing synchronous/reused-buffer path first.")
         baseline = run_phase("Sequential baseline", 4, 44)
         report["sequential"] = {
@@ -537,6 +539,8 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
         attention_mask = torch.ones((1, 1024), dtype=torch.bool, device="cpu")
         positive = [(context, {"attention_mask": attention_mask})]
 
+        if cancel_event.is_set():
+            raise sampler.LTX2GenerationCancelled("Stopped before overlapped prefetch.")
         controller = DoubleBufferedPrefetch(sampler, handle, cancel_event)
         sampler.ReusableBlockStagingPool = lambda: controller
         sampler.BlockSwapGGUFBlockWeights = controller.make_block
@@ -606,7 +610,8 @@ def worker(cancel_event: threading.Event):
     started = time.perf_counter()
     settings = load_settings()
     try:
-        update_state(status="running", stage="Starting", percent=0, detail="Checking CUDA and model paths.")
+        if not cancel_event.is_set():
+            update_state(status="running", stage="Starting", percent=0, detail="Checking CUDA and model paths.")
         report = run_benchmark(settings, cancel_event)
         report["total_seconds"] = round(time.perf_counter() - started, 2)
         update_state(status="completed", stage="Benchmark completed", percent=100, report=report)
