@@ -152,6 +152,7 @@ def encode_prompt_v23(
     projection_path: str,
     gguf_path: str,
     gpu_layers: int = 15,
+    gguf_reader=None,
 ) -> list:
     """Return sampler CONDITIONING [[context, {attention_mask: bool tensor}]]."""
     if not Path(projection_path).expanduser().is_file():
@@ -160,7 +161,7 @@ def encode_prompt_v23(
         raise FileNotFoundError(f"LTX-2.3 GGUF not found: {gguf_path}")
     torch.set_num_threads(min(2, torch.get_num_threads()))
     features = _capture_gemma_features(prompt, gemma_path, gpu_layers)
-    reader = GGUFReader(str(Path(gguf_path).expanduser()), mode="r")
+    reader = gguf_reader if gguf_reader is not None else GGUFReader(str(Path(gguf_path).expanduser()), mode="r")
     runtime_path = Path(__file__).with_name("embeddings_connector.py")
     import importlib.util
     spec = importlib.util.spec_from_file_location("_ltx23_beta_embeddings_connector", runtime_path)
