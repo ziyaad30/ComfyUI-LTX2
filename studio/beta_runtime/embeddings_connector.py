@@ -174,7 +174,9 @@ class StandaloneEmbeddings1DConnector(nn.Module):
             registers = torch.tile(
                 self.learnable_registers.to(hidden_states), (register_copies, 1)
             )
-            register_suffix = registers[input_tokens:]
+            # Official LTX register replacement uses the register sequence from index 0
+            # for the padded suffix; it does not offset registers by prompt length.
+            register_suffix = registers[: hidden_states.shape[1] - input_tokens]
             hidden_states = torch.cat(
                 (
                     hidden_states,
