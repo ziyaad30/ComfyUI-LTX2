@@ -39,6 +39,10 @@ h1{font-size:25px;margin:0 0 8px}pre{white-space:pre-wrap;overflow-wrap:anywhere
 button{background:#d8e5f6;color:#17202c;border:0;border-radius:8px;padding:10px 14px;font-weight:700;cursor:pointer;margin:5px 8px 5px 0}
 button:disabled{opacity:.55;cursor:wait}
 .path{font:12px Consolas,monospace;overflow-wrap:anywhere;color:#c9d6e5}
+.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.compare-grid video{display:block;width:100%;max-height:420px;background:#080b10;border-radius:8px}
+.compare-label{font-weight:700;margin:4px 0 8px}
+@media(max-width:700px){.compare-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body><main class="wrap">
@@ -57,6 +61,14 @@ button:disabled{opacity:.55;cursor:wait}
 <input id="source-video" type="file" accept="video/*">
 <button id="video-run" type="button" onclick="runVideoPreview()">Run 2× video preview</button>
 <button id="video-download" type="button" hidden onclick="downloadVideoPreview()">Download upscaled MP4</button>
+</section>
+<section class="panel" id="video-comparison" hidden>
+<strong>Side-by-side comparison</strong>
+<p class="note">The two previews are time-synchronised. The original is muted; the upscaled preview keeps its copied audio.</p>
+<div class="compare-grid">
+  <div><div class="compare-label">Original</div><video id="original-preview" controls muted playsinline></video></div>
+  <div><div class="compare-label">2× upscaled</div><video id="upscaled-preview" controls playsinline></video></div>
+</div>
 </section>
 <section class="panel">
 <strong>Report</strong>
@@ -87,11 +99,27 @@ async function runCudaSmoke(){
     report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-CUDA-SMOKE-001',result:'ERROR',error:String(error)},null,2);
   }finally{button.disabled=false;}
 }
+let originalPreviewUrl=null,upscaledPreviewUrl=null,comparisonSync=false;
+function showVideoComparison(sourceFile,upscaledBlob){
+  if(originalPreviewUrl)URL.revokeObjectURL(originalPreviewUrl);
+  if(upscaledPreviewUrl)URL.revokeObjectURL(upscaledPreviewUrl);
+  originalPreviewUrl=URL.createObjectURL(sourceFile);
+  upscaledPreviewUrl=URL.createObjectURL(upscaledBlob);
+  const original=document.getElementById('original-preview');
+  const upscaled=document.getElementById('upscaled-preview');
+  original.src=originalPreviewUrl;upscaled.src=upscaledPreviewUrl;
+  document.getElementById('video-comparison').hidden=false;
+  for(const [from,to] of [[original,upscaled],[upscaled,original]]){
+    from.onplay=()=>{if(!comparisonSync){comparisonSync=true;to.currentTime=from.currentTime;to.play().catch(()=>{});comparisonSync=false;}};
+    from.onpause=()=>{if(!comparisonSync){comparisonSync=true;to.pause();comparisonSync=false;}};
+    from.onseeking=()=>{if(!comparisonSync){comparisonSync=true;to.currentTime=from.currentTime;comparisonSync=false;}};
+  }
+}
 async function runVideoPreview(){
   const button=document.getElementById('video-run'), report=document.getElementById('report');
   const file=document.getElementById('source-video').files[0];
   const download=document.getElementById('video-download');
-  download.hidden=true;
+  download.hidden=true;document.getElementById('video-comparison').hidden=true;
   if(!file){report.textContent='Select a short source video first.';return;}
   button.disabled=true;report.textContent='Encoding, upscaling and decoding the preview…';
   try{
@@ -99,6 +127,11 @@ async function runVideoPreview(){
     const response=await fetch('/api/test/upscaler-video-preview',{method:'POST',body});
     const data=await response.json();report.textContent=JSON.stringify(data,null,2);
     download.hidden=data.result!=='PASS';
+    if(data.result==='PASS'){
+      const previewResponse=await fetch('/api/test/upscaler-video-download');
+      if(!previewResponse.ok)throw new Error('The upscaled preview could not be loaded for comparison.');
+      showVideoComparison(file,await previewResponse.blob());
+    }
   }catch(error){
     report.textContent=JSON.stringify({test_id:'LTX23-SPATIAL-UPSCALER-VIDEO-001',result:'ERROR',error:String(error)},null,2);
   }finally{button.disabled=false;}
@@ -107,7 +140,8 @@ async function downloadVideoPreview(){
   const response=await fetch('/api/test/upscaler-video-download');
   if(!response.ok){document.getElementById('report').textContent='Preview download is no longer available. Run Test 3 again.';return;}
   const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
-  link.href=url;link.download='ltx23-spatial-upscale-2x-preview.mp4';link.click();URL.revokeObjectURL(url);
+  link.href=url;link.download='ltx23-spatial-upscale-2x-preview.mp4';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 </script>
 </body></html>
