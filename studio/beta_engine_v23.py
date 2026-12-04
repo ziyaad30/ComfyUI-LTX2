@@ -49,6 +49,13 @@ class LTX23BetaEngine:
         if missing:
             raise ValueError(f"Missing model paths: {', '.join(missing)}")
 
+        gguf_name = Path(str(settings["gguf_path"])).stem.casefold()
+        if "distilled" not in gguf_name or "dev" in gguf_name:
+            raise ValueError(
+                "This beta sampler supports the LTX-2.3 Distilled GGUF only. "
+                "Select the distilled checkpoint; the Dev GGUF needs its separate 20+ step schedule."
+            )
+
         for key in required:
             path = Path(str(settings[key])).expanduser()
             if not path.is_file():
