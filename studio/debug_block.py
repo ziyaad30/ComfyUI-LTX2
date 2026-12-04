@@ -533,6 +533,20 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
         }
         if cancel_event.is_set():
             raise sampler.LTX2GenerationCancelled("Stopped after sequential baseline.")
+
+        # Keep this transition visible long enough for the browser's 500 ms
+        # status poll to display it before prefetch progress replaces the label.
+        update_state(
+            stage="BASELINE COMPLETE — STARTING PREFETCH TEST",
+            percent=49.5,
+            detail=(
+                f"Sequential baseline finished in {baseline['elapsed_seconds']:.2f}s. "
+                "Next: DOUBLE-BUFFERED PREFETCH with two staging pools and a dedicated CUDA stream."
+            ),
+        )
+        if cancel_event.wait(2.0):
+            raise sampler.LTX2GenerationCancelled("Stopped between baseline and prefetch.")
+
         del video_template, audio_template, context, attention_mask, positive
         gc.collect()
         torch.cuda.empty_cache()
