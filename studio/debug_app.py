@@ -40,6 +40,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <input id="gguf" value="C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-Q3_K_S.gguf">
 <p class="note">Reads tensor names and shapes only. No tensor payloads, CUDA, or disk writes.</p>
 <button id="ggufRun" onclick="runGgufTest()">Inspect GGUF connector weights</button>
+<button id="schemaRun" onclick="runConnectorSchemaTest()" style="margin-left:8px">Validate full connector schema</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -65,6 +66,16 @@ async function runGgufTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Inspect GGUF connector weights";}
+}
+async function runConnectorSchemaTest(){
+ const button=document.getElementById("schemaRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Validating connector schema…";report.textContent="Checking all connector blocks and tensor shapes…";
+ try{const response=await fetch("/api/test/gguf-connector-schema",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Validate full connector schema";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -162,6 +173,97 @@ def _inspect_gguf_connectors(path: Path) -> dict:
     }
 
 
+
+def _inspect_gguf_connector_schema(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        from gguf import GGUFReader
+    except ImportError as exc:
+        raise RuntimeError("Python package 'gguf' is not installed in this environment") from exc
+
+    reader = GGUFReader(str(path), mode="r")
+    expected_suffixes = {
+        "attn1.k_norm.weight": lambda w: [w],
+        "attn1.q_norm.weight": lambda w: [w],
+        "attn1.to_gate_logits.bias": lambda w: [32],
+        "attn1.to_gate_logits.weight": lambda w: [w, 32],
+        "attn1.to_k.bias": lambda w: [w],
+        "attn1.to_k.weight": lambda w: [w, w],
+        "attn1.to_out.0.bias": lambda w: [w],
+        "attn1.to_out.0.weight": lambda w: [w, w],
+        "attn1.to_q.bias": lambda w: [w],
+        "attn1.to_q.weight": lambda w: [w, w],
+        "attn1.to_v.bias": lambda w: [w],
+        "attn1.to_v.weight": lambda w: [w, w],
+        "net.0.proj.bias": lambda w: [w * 4],
+        "net.0.proj.weight": lambda w: [w, w * 4],
+        "net.2.bias": lambda w: [w],
+        "net.2.weight": lambda w: [w * 4, w],
+    }
+    prefixes = {
+        "video": ("video_embeddings_connector", 4096),
+        "audio": ("audio_embeddings_connector", 2048),
+    }
+    tensor_map = {str(t.name): t for t in reader.tensors}
+    results = {}
+    all_ok = True
+    for group, (prefix, width) in prefixes.items():
+        block_data = {}
+        register_name = f"{prefix}.learnable_registers"
+        register = tensor_map.get(register_name)
+        register_shape = [int(v) for v in register.shape] if register is not None else None
+        for name, tensor in tensor_map.items():
+            marker = prefix + ".transformer_1d_blocks."
+            if not name.startswith(marker):
+                continue
+            tail = name[len(marker):]
+            block_text, sep, suffix = tail.partition(".")
+            if not sep or not block_text.isdigit():
+                continue
+            block_data.setdefault(int(block_text), {})[suffix] = tensor
+
+        block_reports = []
+        group_ok = register_shape == [width, 128] and sorted(block_data) == list(range(8))
+        for block_index in range(8):
+            tensors = block_data.get(block_index, {})
+            shape_errors = []
+            if set(tensors) != set(expected_suffixes):
+                shape_errors.append("tensor_key_set")
+            for suffix, expected_shape in expected_suffixes.items():
+                tensor = tensors.get(suffix)
+                if tensor is None:
+                    continue
+                actual = [int(v) for v in tensor.shape]
+                expected = expected_shape(width)
+                if actual != expected:
+                    shape_errors.append(suffix)
+            block_ok = not shape_errors and len(tensors) == 16
+            group_ok = group_ok and block_ok
+            block_reports.append({
+                "block": block_index,
+                "tensor_count": len(tensors),
+                "shape_schema_ok": block_ok,
+                **({"shape_errors": shape_errors[:4]} if shape_errors else {}),
+            })
+        results[group] = {
+            "width": width,
+            "register_shape": register_shape,
+            "register_shape_ok": register_shape == [width, 128],
+            "block_count": len(block_data),
+            "blocks": block_reports,
+            "schema_ok": group_ok,
+        }
+        all_ok = all_ok and group_ok
+
+    return {
+        "tensor_count": len(reader.tensors),
+        "video": results["video"],
+        "audio": results["audio"],
+        "connector_schema_ok": all_ok,
+    }
+
+
 @app.get("/")
 def index():
     return render_template_string(PAGE)
@@ -221,6 +323,34 @@ def gguf_connector_header_test():
         log.error("GGUF connector header test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-GGUF-CONNECTOR-HEADER-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+
+@app.post("/api/test/gguf-connector-schema")
+def gguf_connector_schema_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        inventory = _inspect_gguf_connector_schema(path)
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-SCHEMA-001",
+            "result": "PASS" if inventory["connector_schema_ok"] else "FAIL",
+            **inventory,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("GGUF connector schema validation failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-SCHEMA-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
