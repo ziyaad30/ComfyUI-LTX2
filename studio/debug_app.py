@@ -605,6 +605,32 @@ def _run_ltx23_refinement(upscaled_video_latent, video_bytes, frame_count, frame
         torch.cuda.empty_cache()
 
 
+def _latent_numeric_summary(tensor):
+    import torch
+    values = tensor.detach().float()
+    finite = torch.isfinite(values)
+    finite_count = int(finite.sum().item())
+    total_count = int(values.numel())
+    if finite_count:
+        safe = values[finite]
+        return {
+            "finite": finite_count == total_count,
+            "finite_values": finite_count,
+            "total_values": total_count,
+            "min": round(float(safe.min().item()), 6),
+            "max": round(float(safe.max().item()), 6),
+            "mean_abs": round(float(safe.abs().mean().item()), 6),
+        }
+    return {
+        "finite": False,
+        "finite_values": 0,
+        "total_values": total_count,
+        "min": None,
+        "max": None,
+        "mean_abs": None,
+    }
+
+
 def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None = None):
     """In-memory LTX VAE/upscaler preview, optionally followed by isolated sampler refinement."""
     global LAST_VIDEO_OUTPUT
@@ -711,6 +737,10 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         report["latent_input_shape"] = list(latent_normalized.shape)
 
         latent_raw = vae.model.per_channel_statistics.un_normalize(latent_normalized)
+        report["latent_normalized_stats"] = _latent_numeric_summary(latent_normalized)
+        report["latent_unnormalized_stats"] = _latent_numeric_summary(latent_raw)
+        if not report["latent_unnormalized_stats"]["finite"]:
+            raise ValueError("VAE un_normalize produced NaN/Inf before the spatial upscaler.")
         previous_dtype = torch.get_default_dtype()
         try:
             torch.set_default_dtype(torch.float16)
@@ -737,16 +767,26 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         del model_state
         if loaded != 72:
             raise RuntimeError(f"Expected 72 upscaler tensors, loaded {loaded}.")
+        upscaler_input = latent_raw.to(device=device, dtype=torch.float16)
+        report["upscaler_input_stats"] = _latent_numeric_summary(upscaler_input)
+        if not report["upscaler_input_stats"]["finite"]:
+            raise ValueError("FP16 conversion produced NaN/Inf in the spatial upscaler input.")
         with torch.inference_mode():
-            upscaled_raw = upscaler(latent_raw.to(device=device, dtype=torch.float16))
+            upscaled_raw = upscaler(upscaler_input)
         torch.cuda.synchronize(device)
+        report["upscaler_raw_stats"] = _latent_numeric_summary(upscaled_raw)
+        if not report["upscaler_raw_stats"]["finite"]:
+            raise ValueError("FP16 spatial upscaler produced NaN/Inf at 2x latent resolution.")
         upscaled_raw = upscaled_raw.to(device="cpu", dtype=torch.float32)
         del upscaler, latent_raw
         upscaler = None
         torch.cuda.empty_cache()
 
         latent_upscaled = vae.model.per_channel_statistics.normalize(upscaled_raw)
+        report["latent_renormalized_stats"] = _latent_numeric_summary(latent_upscaled)
         del upscaled_raw, latent_normalized
+        if not report["latent_renormalized_stats"]["finite"]:
+            raise ValueError("VAE normalize produced NaN/Inf after the spatial upscaler.")
         expected_spatial = [target_height // 16, target_width // 16]
         if list(latent_upscaled.shape[-2:]) != expected_spatial:
             raise RuntimeError(
