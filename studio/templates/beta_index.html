@@ -124,7 +124,7 @@
           <button id="i2v-generate" class="primary-button" disabled><span>Generate</span><span aria-hidden="true">↗</span></button>
           <button id="i2v-cancel" class="cancel-button" disabled>Stop generation</button>
         </div>
-        <p class="helper-text">Uses the same LTX-2 checkpoint and Beta-parity block-swap sampler. The reference image is encoded by the video VAE and applied through a latent noise mask.</p>
+        <p class="helper-text">Uses the dedicated LTX-2.3 I2V engine with causal first-frame temporal positioning. The reference image is encoded by the video VAE and applied through the latent noise mask. T2V remains on its separate, unchanged engine.</p>
       </section>
 
       <details class="panel model-panel">
