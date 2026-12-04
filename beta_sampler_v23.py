@@ -507,7 +507,10 @@ def _rope(coords, dim, heads, max_pos):
     )
     coords = coords.to(device="cpu", dtype=torch.float32)
     indices = generate_freq_grid_np(10000.0, coords.shape[1], dim)
-    freqs = generate_freqs(indices, coords, max_pos, False)
+    # LTX-2.3 transformer config sets use_middle_indices_grid=true.
+    # Each latent token is positioned at the midpoint of its pixel/latent cell.
+    # Using the cell start instead changes every RoPE phase and breaks denoising.
+    freqs = generate_freqs(indices, coords, max_pos, True)
     pad_size = dim // 2 - freqs.shape[-1]
     if pad_size < 0:
         raise ValueError(
