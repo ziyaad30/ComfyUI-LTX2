@@ -32,7 +32,7 @@ The final end-to-end diagnostic used tiny synthetic latents: video latent `[1,12
 
 ## Model variant and step policy
 
-This beta sampler uses the distilled-1.1 sigma curve. The beta UI and backend therefore accept **4–8 steps only** and are intended for the **LTX-2.3 Distilled GGUF**. The Dev GGUF requires its separate 20+ step schedule and must not be run through this distilled sampler.
+This beta sampler uses the distilled-1.1 sigma curve. The beta UI and backend accept **1–50 steps** (zero is rejected) and are intended for the **LTX-2.3 Distilled GGUF**. The Dev GGUF requires its separate 20+ step schedule and must not be run through this distilled sampler.
 
 ## Run the beta application
 
@@ -42,6 +42,6 @@ From the `studio` directory, run:
 python beta_app.py
 ```
 
-Open `http://127.0.0.1:7861`, verify the five model paths under Configuration, enter a prompt, keep the initial run conservative (for example 64x64 or 256x256, 9 frames, 4 steps), then click Generate. The actual generation writes its MP4 under `studio/beta_outputs`; the earlier diagnostics did not write files.
+Open `http://127.0.0.1:7861`, verify the five model paths under Configuration, enter a prompt, keep the initial run conservative (for example 64x64 or 256x256, 9 frames, 8 steps), then click Generate. The actual generation writes its MP4 under `studio/beta_outputs`; the earlier diagnostics did not write files.
 
-The first beta_app generation is the first real prompt-to-video quality test. Start small; only increase resolution, frame count, and steps after observing VRAM use and output quality.
+The first beta_app generation is the first real prompt-to-video quality test. Start small; increase resolution, frame count, and steps after observing VRAM use and output quality.
