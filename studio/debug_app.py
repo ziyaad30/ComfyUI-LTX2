@@ -65,6 +65,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <input id="betaAudioVae" value="C:/Users/User/PycharmProjects/pythonProject/models/vae/ltx-2.3-22b-distilled_audio_vae.safetensors">
 <p class="note">Builds both standalone VAE architectures on PyTorch meta device and compares every checkpoint tensor key and shape. No tensor payloads, CUDA allocation, disk writes, or production changes.</p>
 <button id="betaVaeRun" onclick="runBetaVaeSchemaTest()">Validate LTX-2.3 beta VAE schemas</button>
+<button id="betaVaePayloadRun" onclick="runBetaVaePayloadTest()" style="margin:8px 0 0">Read and validate VAE payloads</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -231,6 +232,17 @@ async function runBetaVaeSchemaTest(){
   fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
  }catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Validate LTX-2.3 beta VAE schemas";}
+}
+async function runBetaVaePayloadTest(){
+ const button=document.getElementById("betaVaePayloadRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Reading VAE payloads…";report.textContent="Reading every safetensors tensor one at a time on CPU and checking finite values…";
+ try{
+  const response=await fetch("/api/test/beta-vae-payloads",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
+  const body=await response.text();let result;
+  try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
+ }catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Read and validate VAE payloads";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -2133,6 +2145,75 @@ def beta_vae_schema_test():
         log.error("Beta VAE schema test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-VAE-SCHEMA-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+def _test_beta_vae_payloads(video_path: Path, audio_path: Path) -> dict:
+    import gc
+    import torch
+    from safetensors import safe_open
+
+    results = {}
+    for modality, path in (("video", video_path), ("audio", audio_path)):
+        if not path.is_file():
+            raise FileNotFoundError(f"{modality} VAE checkpoint not found: {path}")
+        tensor_count = 0
+        total_bytes = 0
+        nonfinite_count = 0
+        with safe_open(str(path), framework="pt", device="cpu") as checkpoint:
+            for key in checkpoint.keys():
+                tensor = checkpoint.get_tensor(key)
+                flat = tensor.reshape(-1)
+                total_bytes += tensor.numel() * tensor.element_size()
+                for offset in range(0, flat.numel(), 1_048_576):
+                    chunk = flat[offset:offset + 1_048_576]
+                    if not torch.isfinite(chunk).all().item():
+                        nonfinite_count += 1
+                tensor_count += 1
+                del flat, tensor
+        results[modality] = {
+            "checkpoint_tensor_count": tensor_count,
+            "payload_bytes_read": total_bytes,
+            "nonfinite_chunks": nonfinite_count,
+            "payload_ok": tensor_count > 0 and nonfinite_count == 0,
+        }
+        gc.collect()
+
+    return {
+        "modalities": results,
+        "payload_ok": all(item["payload_ok"] for item in results.values()),
+        "memory_mode": "Safetensors payloads read one tensor at a time on CPU; finite checks chunked; no model allocation; no CUDA",
+        "scope": "Reads every video/audio VAE tensor payload and checks all values for NaN or infinity. Does not copy weights into model parameters or run encode/decode.",
+    }
+
+
+@app.post("/api/test/beta-vae-payloads")
+def beta_vae_payload_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        video_path = Path(str(payload.get("video_vae_path", "")).strip()).expanduser()
+        audio_path = Path(str(payload.get("audio_vae_path", "")).strip()).expanduser()
+        if not str(video_path) or not str(audio_path):
+            raise ValueError("Both beta VAE checkpoint paths are required")
+        report = _test_beta_vae_payloads(video_path, audio_path)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-PAYLOAD-001",
+            "result": "PASS" if report["payload_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta VAE payload test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-PAYLOAD-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
