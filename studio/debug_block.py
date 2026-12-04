@@ -562,9 +562,15 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
             (baseline["elapsed_seconds"] - prefetched["elapsed_seconds"]) /
             max(0.001, baseline["elapsed_seconds"])
         ) * 100.0
+        benchmark_result = (
+            "FAIL" if not numerically_equal
+            else "PASS" if speedup > 1.0
+            else "NO_SPEEDUP"
+        )
         report.update({
-            "result": "PASS" if numerically_equal else "FAIL",
+            "result": benchmark_result,
             "sequential": report["sequential"],
+            "prefetch_faster": speedup > 1.0,
             "overlapped": {
                 "elapsed_seconds": prefetched["elapsed_seconds"],
                 "peak_cuda_allocated_mb": prefetched["peak_cuda_allocated_mb"],
