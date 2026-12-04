@@ -157,6 +157,13 @@ class StandaloneEmbeddings1DConnector(nn.Module):
             raise ValueError(
                 f"Expected connector input [B,T,{self.inner_dim}], got {tuple(hidden_states.shape)}"
             )
+        if execution_device is not None:
+            execution_device = torch.device(execution_device)
+            # torch.device("cuda") has index=None, while tensors created on the
+            # active GPU report cuda:0. Resolve the implicit device before
+            # comparing devices or moving connector blocks.
+            if execution_device.type == "cuda" and execution_device.index is None:
+                execution_device = torch.device("cuda", torch.cuda.current_device())
         batch, input_tokens, _ = hidden_states.shape
         if self.num_learnable_registers:
             # Match Lightricks Embeddings1DConnector exactly: retain the real
