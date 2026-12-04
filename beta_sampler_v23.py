@@ -843,6 +843,27 @@ class LTX2GenerationCancelled(Exception):
     """Raised when a Studio generation is cooperatively interrupted."""
 
 
+def validate_checkpoint_schema(handle):
+    """Header-only validation of all 48 LTX-2.3 blocks before text/VAE work."""
+    reports = []
+    for block_index in range(48):
+        block = GGUFBlockWeights(handle, block_index)
+        reports.append({
+            "block": block_index,
+            "tensors": block.block_tensor_count,
+            "video_ff_hidden": block.video_ff_hidden,
+            "audio_ff_hidden": block.audio_ff_hidden,
+        })
+    if len(reports) != 48 or any(item["tensors"] != 84 for item in reports):
+        raise RuntimeError("LTX-2.3 gated transformer schema validation failed")
+    return {
+        "blocks_checked": len(reports),
+        "blocks_ok": sum(item["tensors"] == 84 for item in reports),
+        "tensors_per_block": 84,
+        "attention_gate_modules_per_block": 6,
+    }
+
+
 @torch.inference_mode()
 def sample_block_swap(
     native_model,
