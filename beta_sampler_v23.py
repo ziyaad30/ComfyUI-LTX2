@@ -893,8 +893,8 @@ def _sigma_schedule(steps=None):
     if steps is None:
         return DISTILLED_SIGMAS
     steps = int(steps)
-    if not 1 <= steps <= 50:
-        raise ValueError("Sampling steps must be between 1 and 50.")
+    if steps < 1:
+        raise ValueError("Sampling steps must be a positive integer.")
     if steps == len(DISTILLED_SIGMAS) - 1:
         return DISTILLED_SIGMAS
     # Preserve both checkpoint endpoints and its non-linear curve while allowing
@@ -997,7 +997,7 @@ def sample_block_swap(
     if not isinstance(native_model,LTX2NativeRuntime): raise TypeError("Expected native GGUF runtime")
     if not torch.cuda.is_available(): raise RuntimeError("CUDA required; CPU fallback disabled")
     steps = distilled_step_count() if steps is None else int(steps)
-    if not 1 <= steps <= 50: raise ValueError("Sampling steps must be between 1 and 50.")
+    if steps < 1: raise ValueError("Sampling steps must be a positive integer.")
     if not isinstance(positive,(list,tuple)) or len(positive)!=1: raise ValueError("Expected one positive CONDITIONING entry")
     context=positive[0][0]; metadata=positive[0][1] if len(positive[0])>1 else {}; mask=metadata.get("attention_mask")
     if not isinstance(context,torch.Tensor) or context.ndim!=3 or context.shape[-1]!=(VIDEO_CONTEXT_DIM + AUDIO_CONTEXT_DIM): raise ValueError("Expected LTX-2.3 V2 AV context [B,T,6144] (video=4096, audio=2048)")
