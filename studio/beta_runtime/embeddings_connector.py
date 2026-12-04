@@ -159,60 +159,28 @@ class StandaloneEmbeddings1DConnector(nn.Module):
             )
         batch, input_tokens, _ = hidden_states.shape
         if self.num_learnable_registers:
-            # The official connector replaces padded positions with registers.
-            # With an unpadded Gemma capture (the beta path), all supplied
-            # tokens are valid, so registers occupy the prefix and real prompt
-            # tokens remain at the end of the 1024-token sequence.
-            target_tokens = math.ceil(
+            # Match Lightricks Embeddings1DConnector exactly: retain the real
+            # prompt tokens first, then append the learned-register suffix.
+            register_copies = math.ceil(
                 max(1024, input_tokens) / self.num_learnable_registers
-            ) * self.num_learnable_registers
-            if attention_mask is None:
-                valid_mask = torch.ones(
-                    (batch, input_tokens), dtype=torch.bool, device=hidden_states.device
-                )
-            else:
-                valid_mask = attention_mask
-                if valid_mask.ndim == 4:
-                    valid_mask = valid_mask.squeeze(1).squeeze(1)
-                elif valid_mask.ndim == 3:
-                    valid_mask = valid_mask.squeeze(1)
-                elif valid_mask.ndim == 1:
-                    valid_mask = valid_mask.unsqueeze(0)
-                if tuple(valid_mask.shape) != (batch, input_tokens):
-                    raise ValueError(
-                        f"Connector mask shape {tuple(valid_mask.shape)} does not match "
-                        f"input {(batch, input_tokens)}"
-                    )
-                if valid_mask.dtype == torch.bool or not torch.is_floating_point(valid_mask):
-                    valid_mask = valid_mask.bool()
-                elif valid_mask.numel() and valid_mask.min().item() < 0:
-                    valid_mask = valid_mask >= -9000.0
-                elif valid_mask.numel() and valid_mask.max().item() > 0:
-                    valid_mask = valid_mask > 0
-                else:
-                    # An all-zero additive attention mask means every token is valid.
-                    valid_mask = torch.ones_like(valid_mask, dtype=torch.bool)
-
-            register_repeats = math.ceil(
-                target_tokens / self.num_learnable_registers
             )
             registers = torch.tile(
-                self.learnable_registers.to(hidden_states), (register_repeats, 1)
-            )[:target_tokens]
-            registered = registers.unsqueeze(0).expand(batch, -1, -1).clone()
-            for batch_index in range(batch):
-                valid_tokens = hidden_states[batch_index, valid_mask[batch_index]]
-                valid_count = valid_tokens.shape[0]
-                if valid_count > target_tokens:
-                    raise ValueError(
-                        f"Connector has {valid_count} valid tokens but target length is {target_tokens}"
-                    )
-                if valid_count:
-                    registered[batch_index, target_tokens - valid_count:] = valid_tokens
-            hidden_states = registered
-            # Every position now contains either a real token or a learned
-            # register, so the connector's output mask is fully unmasked.
-            attention_mask = None
+                self.learnable_registers.to(hidden_states), (register_copies, 1)
+            )
+            register_suffix = registers[input_tokens:]
+            hidden_states = torch.cat(
+                (
+                    hidden_states,
+                    register_suffix.unsqueeze(0).repeat(batch, 1, 1),
+                ),
+                dim=1,
+            )
+            if attention_mask is not None:
+                attention_mask = torch.zeros(
+                    (1, 1, 1, hidden_states.shape[1]),
+                    dtype=attention_mask.dtype,
+                    device=attention_mask.device,
+                )
 
         matrix = _rotation_matrix(
             hidden_states.shape[1],
