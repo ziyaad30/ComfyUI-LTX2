@@ -88,6 +88,7 @@ class GGUFBlockWeights:
         self._validate_linear(f"{module}.to_k.weight", context_dim, inner)
         self._validate_linear(f"{module}.to_v.weight", context_dim, inner)
         self._validate_linear(f"{module}.to_out.0.weight", inner, query_dim)
+        self._validate_linear(f"{module}.to_gate_logits.weight", query_dim, heads)
         for norm in ("q_norm.weight", "k_norm.weight"):
             name = self._name(f"{module}.{norm}")
             _, dims, kind, _ = _entry(self.reader, name)
@@ -128,9 +129,9 @@ class GGUFBlockWeights:
         self.block_tensor_count = sum(
             name.startswith(self.prefix) for name in self.entries
         )
-        if self.block_tensor_count != 72:
+        if self.block_tensor_count != 84:
             raise ValueError(
-                f"Block {self.block_index}: expected the Test 049 schema of 72 tensors, "
+                f"Block {self.block_index}: expected the LTX-2.3 gated-attention schema of 84 tensors, "
                 f"found {self.block_tensor_count}"
             )
         attention = (
@@ -239,7 +240,16 @@ class GGUFBlockWeights:
         attended = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False
         )
-        attended = attended.transpose(1, 2).contiguous().reshape(batch, q_tokens, inner)
+        attended = attended.transpose(1, 2).contiguous()
+        # LTX-2.3 enables per-head attention gates on all six AV attention
+        # modules. Match ComfyUI CrossAttention: gate the attended heads before
+        # the output projection, using the original query input.
+        gate_logits = self.linear(
+            f"{module}.to_gate_logits.weight", x, query_dim, heads
+        )
+        attended = attended.view(batch, q_tokens, heads, head_dim)
+        attended = attended * (2.0 * torch.sigmoid(gate_logits)).unsqueeze(-1)
+        attended = attended.reshape(batch, q_tokens, inner)
         result = self.linear(f"{module}.to_out.0.weight", attended, inner, query_dim)
         del q, k, v, attended
         return result
