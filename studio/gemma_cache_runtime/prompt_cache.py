@@ -75,21 +75,27 @@ def get_or_encode(
             _ENTRIES.move_to_end(key)
             _HITS += 1
             return _map_tensors(cached[0], "cuda"), True
-
         _MISSES += 1
-        result = encoder()
-        cpu_value = _map_tensors(result, "cpu")
-        size_bytes = _tensor_bytes(cpu_value)
-        if 0 < size_bytes <= _MAX_BYTES:
-            while _ENTRIES and (
-                len(_ENTRIES) >= _MAX_ENTRIES
-                or _TOTAL_BYTES + size_bytes > _MAX_BYTES
-            ):
-                _, (_, removed_bytes) = _ENTRIES.popitem(last=False)
-                _TOTAL_BYTES -= removed_bytes
-            _ENTRIES[key] = (cpu_value, size_bytes)
-            _TOTAL_BYTES += size_bytes
-        return result, False
+
+    # The app serializes generation jobs. Do expensive Gemma/connector work
+    # outside the cache lock so status polling remains responsive.
+    result = encoder()
+    cpu_value = _map_tensors(result, "cpu")
+    size_bytes = _tensor_bytes(cpu_value)
+    if 0 < size_bytes <= _MAX_BYTES:
+        with _LOCK:
+            # Recheck in case another caller populated the same key meanwhile.
+            existing = _ENTRIES.get(key)
+            if existing is None:
+                while _ENTRIES and (
+                    len(_ENTRIES) >= _MAX_ENTRIES
+                    or _TOTAL_BYTES + size_bytes > _MAX_BYTES
+                ):
+                    _, (_, removed_bytes) = _ENTRIES.popitem(last=False)
+                    _TOTAL_BYTES -= removed_bytes
+                _ENTRIES[key] = (cpu_value, size_bytes)
+                _TOTAL_BYTES += size_bytes
+    return result, False
 
 
 def cache_status() -> dict[str, int | str]:
