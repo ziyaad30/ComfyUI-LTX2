@@ -76,6 +76,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="betaVaeLoadRun" onclick="runBetaVaeLoadTest()" style="margin:8px 0 0">Test beta VAE weight loading</button>
 <p class="note">Runs tiny synthetic video/audio encode → decode smoke tests on CUDA, one VAE at a time. No files are saved.</p>
 <button id="betaVaeRoundtripRun" onclick="runBetaVaeRoundtripTest()" style="margin:8px 0 0">Test beta VAE encode → decode</button>
+<button id="fullDecodeRun" onclick="runBetaFullDecodeTest()" style="margin:8px 0 0">Run 8-step sampler → video/audio VAE decode</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -290,6 +291,15 @@ async function runBetaVaeLoadTest(){
   fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
  }catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta VAE weight loading";}
+}
+async function runBetaFullDecodeTest(){
+ const button=document.getElementById("fullDecodeRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running sampler → VAE decode…";report.textContent="Running actual Gemma conditioning, all 48 transformer blocks for 8 distilled steps, then sequential CUDA video/audio VAE decode…";
+ try{const response=await fetch("/api/test/beta-full-av-decode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value,video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
+ const body=await response.text();let result;try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Run 8-step sampler → video/audio VAE decode";}
 }
 async function runBetaVaeRoundtripTest(){
  const button=document.getElementById("betaVaeRoundtripRun"),report=document.getElementById("report");
@@ -2777,6 +2787,191 @@ def beta_cuda_sampler_smoke_test():
             BETA_SAMPLER_PROGRESS.update({"running": False, "stage": "Failed", "error": f"{type(exc).__name__}: {exc}"})
         return jsonify({
             "test_id": "LTX23-BETA-CUDA-8STEP-SAMPLER-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+    finally:
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        try:
+            import gc
+            gc.collect()
+        except Exception:
+            pass
+
+
+@app.post("/api/test/beta-full-av-decode")
+def beta_full_av_decode_test():
+    """Run the distilled 8-step AV sampler, then decode both outputs with beta VAEs."""
+    started = time.perf_counter()
+    progress_reset = {"running": True, "percent": 0.0, "stage": "Loading models and Gemma conditioning",
+                      "step": "", "block": "", "elapsed": "", "eta_seconds": None}
+    with BETA_SAMPLER_PROGRESS_LOCK:
+        BETA_SAMPLER_PROGRESS.update(progress_reset)
+    try:
+        import gc
+        import importlib
+        import sys
+        from types import ModuleType
+        import torch
+
+        payload = request.get_json(silent=True) or {}
+        paths = {
+            "Gemma GGUF": Path(str(payload.get("gemma_path", DEFAULT_GEMMA)).strip()).expanduser(),
+            "V2 projection checkpoint": Path(str(payload.get("connector_path", DEFAULT_CONNECTOR)).strip()).expanduser(),
+            "distilled LTX-2.3 GGUF": Path(str(payload.get("gguf_path", DEFAULT_GGUF)).strip()).expanduser(),
+            "video VAE": Path(str(payload.get("video_vae_path", "")).strip()).expanduser(),
+            "audio VAE": Path(str(payload.get("audio_vae_path", "")).strip()).expanduser(),
+        }
+        for label, path in paths.items():
+            if not path.is_file():
+                raise FileNotFoundError(f"{label} not found: {path}")
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is required; CPU fallback is disabled.")
+
+        repo_root = Path(__file__).resolve().parents[1]
+        package_name = "_ltx2_studio_core"
+        if package_name not in sys.modules:
+            package = ModuleType(package_name)
+            package.__path__ = [str(repo_root)]
+            package.__package__ = package_name
+            sys.modules[package_name] = package
+
+        gguf_module = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.gguf_mmap_v23")
+        runtime_module = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.runtime_model")
+        conditioning_module = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.conditioning_v23")
+        sampler_module = importlib.import_module("_ltx2_studio_core.beta_sampler_v23")
+
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        handle = gguf_module.LTX23GGUFHandle(str(paths["distilled LTX-2.3 GGUF"]))
+        runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
+        native_runtime = runtime_module.LTX2NativeRuntime(runtime_model, handle, "LTX-2.3 beta full AV decode diagnostic")
+        schema = sampler_module.validate_checkpoint_schema(handle)
+        if schema.get("blocks_ok") != 48:
+            raise RuntimeError(f"Expected 48 validated transformer blocks, got {schema.get('blocks_ok')}")
+        conditioning = conditioning_module.encode_prompt_v23(
+            prompt="A red boat crossing a calm lake.",
+            gemma_path=str(paths["Gemma GGUF"]),
+            projection_path=str(paths["V2 projection checkpoint"]),
+            gguf_path=str(paths["distilled LTX-2.3 GGUF"]),
+            gpu_layers=15,
+            gguf_reader=handle.reader,
+        )
+        del runtime_model
+        gc.collect()
+        torch.cuda.empty_cache()
+
+        events = []
+        def progress(event):
+            events.append(event)
+            with BETA_SAMPLER_PROGRESS_LOCK:
+                BETA_SAMPLER_PROGRESS.update({
+                    "stage": "Distilled AV transformer",
+                    "percent": float(event.get("percent", 0.0)),
+                    "step": event.get("step", ""),
+                    "block": event.get("block", ""),
+                    "elapsed": event.get("elapsed", ""),
+                    "eta_seconds": event.get("eta_seconds"),
+                })
+
+        video_template = {"samples": torch.zeros((1, 128, 1, 2, 2), dtype=torch.float32),
+                          "downscale_ratio_spacial": 32}
+        audio_template = {"samples": torch.zeros((1, 8, 1, 16), dtype=torch.float32), "type": "audio"}
+        sampled_video, sampled_audio = sampler_module.sample_block_swap(
+            native_model=native_runtime, positive=conditioning,
+            video_template=video_template, audio_template=audio_template,
+            frame_rate=24.0, seed=12345, causal_temporal_positioning=False,
+            working_set_trim_interval=15, progress_callback=progress, steps=8,
+        )
+        torch.cuda.synchronize()
+        video_latents = sampled_video["samples"].detach()
+        audio_latents = sampled_audio["samples"].detach()
+        if not torch.isfinite(video_latents).all().item() or not torch.isfinite(audio_latents).all().item():
+            raise RuntimeError("Sampler produced non-finite AV latents")
+        if not any(item.get("block") == "48/48" for item in events):
+            raise RuntimeError("Sampler did not complete all 48 transformer blocks")
+
+        del sampled_video, sampled_audio, conditioning, native_runtime, handle
+        gc.collect()
+        torch.cuda.empty_cache()
+        with BETA_SAMPLER_PROGRESS_LOCK:
+            BETA_SAMPLER_PROGRESS.update({"stage": "Video VAE decode", "percent": 96.0, "step": "8/8", "block": "48/48"})
+
+        from _ltx2_studio_core.studio.standalone_video_vae.runtime import StandaloneVideoVAE
+        from _ltx2_studio_core.studio.standalone_audio_vae.runtime import StandaloneAudioVAE
+        video_vae = None
+        try:
+            video_vae = StandaloneVideoVAE(str(paths["video VAE"]), allow_tiled_fallback=True)
+            decoded_video = video_vae.decode(video_latents)
+            torch.cuda.synchronize()
+            video_result = {
+                "latent_shape": list(video_latents.shape), "decoded_shape": list(decoded_video.shape),
+                "decode_finite": bool(torch.isfinite(decoded_video).all().item()),
+            }
+            del decoded_video
+        finally:
+            if video_vae is not None:
+                video_vae.close()
+                del video_vae
+            gc.collect()
+            torch.cuda.empty_cache()
+
+        with BETA_SAMPLER_PROGRESS_LOCK:
+            BETA_SAMPLER_PROGRESS.update({"stage": "Audio VAE decode", "percent": 98.0})
+        audio_vae = None
+        try:
+            audio_vae = StandaloneAudioVAE(str(paths["audio VAE"]), device="cuda")
+            decoded_audio = audio_vae.decode(audio_latents)
+            torch.cuda.synchronize()
+            audio_result = {
+                "latent_shape": list(audio_latents.shape), "decoded_shape": list(decoded_audio.shape),
+                "decode_finite": bool(torch.isfinite(decoded_audio).all().item()),
+                "sample_rate": audio_vae.output_sample_rate,
+            }
+            del decoded_audio
+        finally:
+            if audio_vae is not None:
+                audio_vae.close()
+                del audio_vae
+            gc.collect()
+            torch.cuda.empty_cache()
+
+        passed = video_result["decode_finite"] and audio_result["decode_finite"]
+        with BETA_SAMPLER_PROGRESS_LOCK:
+            BETA_SAMPLER_PROGRESS.update({"running": False, "percent": 100.0, "stage": "Completed" if passed else "Failed",
+                                          "step": "8/8", "block": "48/48", "elapsed": f"{time.perf_counter()-started:.1f}s",
+                                          "eta_seconds": 0})
+        return jsonify({
+            "test_id": "LTX23-BETA-CUDA-8STEP-VAE-DECODE-001",
+            "result": "PASS" if passed else "FAIL",
+            "model_variant": "LTX-2.3 Distilled GGUF; 8-step schedule",
+            "transformer_blocks_validated": schema["blocks_ok"],
+            "transformer_block_executions": 384,
+            "sampler_progress_events": len(events),
+            "video": video_result,
+            "audio": audio_result,
+            "peak_cuda_allocated_mb": round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1),
+            "memory_mode": "Actual Gemma V2 conditioning; actual 48-block CUDA AV transformer; sequential CUDA video/audio VAE decode; CPU fallback disabled",
+            "scope": "End-to-end diagnostic from real prompt conditioning through eight distilled denoising steps and both VAE decoders, using tiny synthetic AV latents. No files are saved; not a visual/audio quality test.",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta full AV decode test failed: %s: %s", type(exc).__name__, exc)
+        with BETA_SAMPLER_PROGRESS_LOCK:
+            BETA_SAMPLER_PROGRESS.update({"running": False, "stage": "Failed", "error": f"{type(exc).__name__}: {exc}"})
+        return jsonify({
+            "test_id": "LTX23-BETA-CUDA-8STEP-VAE-DECODE-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
