@@ -43,6 +43,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="schemaRun" onclick="runConnectorSchemaTest()" style="margin-left:8px">Validate full connector schema</button>
 <button id="runtimeRun" onclick="runRuntimeCompatibilityTest()" style="margin:8px 0 0">Compare standalone runtime</button>
 <button id="mappingRun" onclick="runConnectorMappingTest()" style="margin:8px 0 0 8px">Validate GGUF weight mapping</button>
+<button id="payloadRun" onclick="runConnectorPayloadTest()" style="margin:8px 0 0 8px">Dequantize connector payloads</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -98,6 +99,16 @@ async function runConnectorMappingTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Validate GGUF weight mapping";}
+}
+async function runConnectorPayloadTest(){
+ const button=document.getElementById("payloadRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Dequantizing connector payloads…";report.textContent="Reading and dequantizing connector tensors one at a time on CPU (bounded per tensor)…";
+ try{const response=await fetch("/api/test/gguf-connector-payloads",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Dequantize connector payloads";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -663,6 +674,114 @@ def gguf_connector_weight_mapping_test():
         log.error("GGUF connector weight mapping failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-GGUF-CONNECTOR-WEIGHT-MAP-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+
+
+def _dequantize_gguf_connector_payloads(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        import gc
+        import numpy as np
+        from gguf import GGUFReader, dequantize
+    except ImportError as exc:
+        raise RuntimeError(f"Required GGUF dequantization dependency is unavailable: {exc.name}") from exc
+
+    reader = GGUFReader(str(path), mode="r")
+    prefixes = {
+        "video": "video_embeddings_connector.",
+        "audio": "audio_embeddings_connector.",
+    }
+    tensors = {
+        modality: [tensor for tensor in reader.tensors if str(tensor.name).startswith(prefix)]
+        for modality, prefix in prefixes.items()
+    }
+    expected_per_modality = 129
+    counts = {name: len(items) for name, items in tensors.items()}
+    if any(count != expected_per_modality for count in counts.values()):
+        raise ValueError(
+            "Unexpected connector tensor inventory; expected 129 tensors per modality "
+            f"(video={counts['video']}, audio={counts['audio']})"
+        )
+
+    max_output_bytes = 320 * 1024 * 1024
+    quantization_types = Counter()
+    dequantized_counts = {name: 0 for name in prefixes}
+    max_output_bytes_seen = 0
+    total = 0
+
+    for modality, items in tensors.items():
+        for tensor in items:
+            element_count = int(tensor.n_elements)
+            output_bytes = element_count * 4
+            if output_bytes > max_output_bytes:
+                raise MemoryError(
+                    f"Tensor exceeds the 320 MiB per-tensor safety limit: "
+                    f"{tensor.name} ({output_bytes // (1024 * 1024)} MiB)"
+                )
+            quant_type = getattr(tensor.tensor_type, "name", str(tensor.tensor_type))
+            decoded = dequantize(tensor.data, tensor.tensor_type)
+            if int(decoded.size) != element_count:
+                raise ValueError(
+                    f"Dequantized element count mismatch for {tensor.name}: "
+                    f"{decoded.size} != {element_count}"
+                )
+            if not np.isfinite(decoded).all():
+                raise ValueError(f"Non-finite values found in GGUF tensor {tensor.name}")
+            quantization_types[quant_type] += 1
+            dequantized_counts[modality] += 1
+            max_output_bytes_seen = max(max_output_bytes_seen, int(decoded.nbytes))
+            total += 1
+            del decoded
+
+    del tensors, reader
+    gc.collect()
+    return {
+        "connector_tensor_count": sum(counts.values()),
+        "dequantized_tensor_count": total,
+        "modalities": {
+            name: {
+                "gguf_tensor_count": counts[name],
+                "dequantized_ok": dequantized_counts[name],
+                "all_payloads_ok": dequantized_counts[name] == counts[name],
+            }
+            for name in prefixes
+        },
+        "quantization_types": dict(sorted(quantization_types.items())),
+        "max_dequantized_tensor_mib": round(max_output_bytes_seen / (1024 * 1024), 2),
+        "per_tensor_output_limit_mib": 320,
+        "memory_mode": "CPU-only; one tensor dequantized at a time; no model state-dict load or CUDA",
+        "scope": "Actual GGUF connector payload access, quantized dequantization, element-count and finite-value validation",
+        "payloads_ok": total == sum(counts.values()),
+    }
+
+
+@app.post("/api/test/gguf-connector-payloads")
+def gguf_connector_payload_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _dequantize_gguf_connector_payloads(path)
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-PAYLOAD-001",
+            "result": "PASS" if report["payloads_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("GGUF connector payload validation failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-PAYLOAD-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
