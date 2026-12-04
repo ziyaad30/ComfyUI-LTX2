@@ -9,7 +9,6 @@ import threading
 import time
 from fractions import Fraction
 from pathlib import Path
-from types import ModuleType
 
 from flask import Flask, jsonify, render_template_string, request, send_file
 import torch
@@ -532,34 +531,28 @@ def _load_refinement_settings():
 
 
 def _configure_refinement_imports():
-    package_name = "_ltx2_studio_core"
     repo_root = Path(__file__).resolve().parents[1]
-    repo_root_text = str(repo_root)
-    if repo_root_text not in sys.path:
-        sys.path.insert(0, repo_root_text)
-    package = sys.modules.get(package_name)
-    if package is None:
-        package = ModuleType(package_name)
-        sys.modules[package_name] = package
-    package.__path__ = [repo_root_text]
-    package.__package__ = package_name
-    package.__file__ = str(repo_root / "__init__.py")
-    package.__spec__ = importlib.machinery.ModuleSpec(
-        package_name, loader=None, is_package=True
-    )
-    package.__spec__.submodule_search_locations = [repo_root_text]
-    if importlib.util.find_spec(package_name + ".beta_sampler_v23") is None:
-        raise ModuleNotFoundError(
-            f"Cannot resolve refinement package modules from {repo_root_text}; "
-            "run debug_app.py from this repository checkout."
-        )
+    repo_parent = str(repo_root.parent)
+    if repo_parent not in sys.path:
+        sys.path.insert(0, repo_parent)
+    package_name = repo_root.name
+    package_init = repo_root / "__init__.py"
+    if not package_init.is_file():
+        raise ModuleNotFoundError(f"Repository package initializer not found: {package_init}")
+    importlib.import_module(package_name)
+    return package_name
+
+
+def _refinement_module(module_path):
+    package_name = _configure_refinement_imports()
+    return importlib.import_module(f"{package_name}.{module_path}")
 
 
 def _encode_source_audio_latent(video_bytes, frame_count, frame_rate, audio_present, audio_vae_path):
     import av
     import numpy as np
     import torch
-    audio_runtime = importlib.import_module("_ltx2_studio_core.studio.standalone_audio_vae.runtime")
+    audio_runtime = _refinement_module("studio.standalone_audio_vae.runtime")
     audio_vae = audio_runtime.StandaloneAudioVAE(audio_vae_path, device="cuda")
     try:
         latent_count = audio_vae.num_of_latents_from_frames(frame_count, float(frame_rate))
@@ -627,10 +620,10 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
         video_bytes, frame_count, frame_rate, audio_present, settings["audio_vae_path"]
     )
     _set_video_progress("Loading refinement model", 58, "Checking the 48-block GGUF schema and preparing the model.")
-    package = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.gguf_mmap_v23")
-    runtime_module = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.runtime_model")
-    conditioning_module = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.conditioning_v23")
-    sampler_module = importlib.import_module("_ltx2_studio_core.beta_sampler_v23")
+    package = _refinement_module("studio.beta_runtime.gguf_mmap_v23")
+    runtime_module = _refinement_module("studio.standalone_runtime.runtime_model")
+    conditioning_module = _refinement_module("studio.beta_runtime.conditioning_v23")
+    sampler_module = _refinement_module("beta_sampler_v23")
     gguf_handle = None
     native_runtime = None
     sampled_video = None
@@ -652,7 +645,7 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
             gpu_layers=15,
             gguf_reader=gguf_handle.reader,
         )
-        runtime_management = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.model_management")
+        runtime_management = _refinement_module("studio.standalone_runtime.model_management")
         runtime_management.collect_runtime_garbage()
 
         video_samples = upscaled_video_latent.detach().to(device="cpu", dtype=torch.float32).contiguous().clone()
@@ -751,7 +744,7 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
                 close()
         del sampled_video
         try:
-            runtime_management = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.model_management")
+            runtime_management = _refinement_module("studio.standalone_runtime.model_management")
             runtime_management.collect_runtime_garbage()
         except Exception:
             pass
