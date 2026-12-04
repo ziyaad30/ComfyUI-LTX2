@@ -5,7 +5,7 @@ const PERSISTED_INPUTS = [
   "prompt", "steps", "duration", "fps", "frames", "width", "height", "seed",
   "gguf_path", "gemma_model_path", "connector_path",
   "video_vae_path", "audio_vae_path",
-  "i2v-prompt", "i2v-strength", "i2v-duration", "i2v-fps",
+  "i2v-prompt", "i2v-strength", "i2v-steps", "i2v-duration", "i2v-fps",
   "i2v-frames", "i2v-width", "i2v-height", "i2v-seed",
 ];
 
