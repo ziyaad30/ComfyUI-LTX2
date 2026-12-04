@@ -1039,13 +1039,6 @@ def sample_block_swap(
     image_latent = (
         video_template["samples"].to(device="cuda") if video_mask is not None else None
     )
-    if video_mask is not None:
-        # Match ComfyUI's denoise-mask contract: un-denoised positions start
-        # from the clean latent and receive no random initial noise.
-        video["samples"] = (
-            video["samples"].float() * video_mask
-            + image_latent.float() * (1.0 - video_mask)
-        ).to(video["samples"].dtype)
     sigmas=_sigma_schedule(steps); handle=native_model.handle
     b=context.shape[0]
     if video["samples"].shape[0]!=b: raise ValueError("Latent and conditioning batch sizes differ")
