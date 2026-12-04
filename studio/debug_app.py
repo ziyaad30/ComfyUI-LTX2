@@ -49,6 +49,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="stackRun" onclick="runConnectorStackTest()" style="margin:8px 0 0 8px">Test full 8-block beta stack</button>
 <button id="registerRun" onclick="runConnectorRegisterTest()" style="margin:8px 0 0 8px">Test beta register tokens</button>
 <button id="projectionRun" onclick="runBetaProjectionTest()" style="margin:8px 0 0 8px">Test beta V2 projections</button>
+<button id="pipelineRun" onclick="runBetaConditioningPipelineTest()" style="margin:8px 0 0 8px">Test beta conditioning pipeline</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -154,6 +155,16 @@ async function runConnectorRegisterTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta register tokens";}
+}
+async function runBetaConditioningPipelineTest(){
+ const button=document.getElementById("pipelineRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Testing conditioning pipeline…";report.textContent="Running actual V2 projections followed by actual GGUF connector stacks on CPU…";
+ try{const response=await fetch("/api/test/beta-conditioning-pipeline",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta conditioning pipeline";}
 }
 async function runBetaProjectionTest(){
  const button=document.getElementById("projectionRun"),report=document.getElementById("report");
@@ -1527,6 +1538,178 @@ def beta_v2_projection_test():
         log.error("Beta V2 projection test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-V2-PROJECTIONS-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path) -> dict:
+    if not projection_path.is_file():
+        raise FileNotFoundError(f"V2 projection checkpoint not found: {projection_path}")
+    if not gguf_path.is_file():
+        raise FileNotFoundError(f"Distilled GGUF not found: {gguf_path}")
+    try:
+        import gc
+        import math
+        import numpy as np
+        import torch
+        import torch.nn.functional as F
+        from safetensors import safe_open
+        from gguf import GGUFReader, dequantize
+        import importlib.util
+    except ImportError as exc:
+        raise RuntimeError(f"Required beta pipeline dependency is unavailable: {exc.name}") from exc
+
+    torch.set_num_threads(min(2, torch.get_num_threads()))
+    runtime_path = Path(__file__).parent / "beta_runtime" / "embeddings_connector.py"
+    spec = importlib.util.spec_from_file_location("ltx23_beta_conditioning_pipeline", runtime_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load beta connector runtime")
+    runtime_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime_module)
+
+    reader = GGUFReader(str(gguf_path), mode="r")
+    tensor_map = {str(t.name): t for t in reader.tensors}
+    configs = {
+        "video": {"prefix": "video_embeddings_connector", "width": 4096, "heads": 32, "head_dim": 128},
+        "audio": {"prefix": "audio_embeddings_connector", "width": 2048, "heads": 32, "head_dim": 64},
+    }
+    reports = {}
+    quantization_types = Counter()
+    batch, tokens, embedding_dim, layers = 1, 2, 3840, 49
+    generator = torch.Generator(device="cpu").manual_seed(2304)
+    hidden_layers = torch.randn(
+        (batch, tokens, embedding_dim, layers),
+        generator=generator,
+        dtype=torch.bfloat16,
+        device="cpu",
+    )
+    variance = torch.mean(hidden_layers ** 2, dim=2, keepdim=True)
+    features = (hidden_layers * torch.rsqrt(variance + 1e-6)).reshape(batch, tokens, 188160)
+    del hidden_layers, variance
+    gc.collect()
+
+    with safe_open(str(projection_path), framework="pt", device="cpu") as sf:
+        if (sf.metadata() or {}).get("model_version") != "2.3.0":
+            raise ValueError("Projection checkpoint model_version is not 2.3.0")
+        for modality, cfg in configs.items():
+            projection_prefix = f"text_embedding_projection.{modality}_aggregate_embed"
+            weight = sf.get_tensor(projection_prefix + ".weight")
+            bias = sf.get_tensor(projection_prefix + ".bias")
+            expected_projection_shape = (cfg["width"], 188160)
+            if tuple(weight.shape) != expected_projection_shape or tuple(bias.shape) != (cfg["width"],):
+                raise ValueError(f"{modality} projection shape mismatch")
+            if weight.dtype != torch.bfloat16 or bias.dtype != torch.bfloat16:
+                raise TypeError(f"{modality} projection is not BF16")
+            projected_input = features * math.sqrt(cfg["width"] / embedding_dim)
+            with torch.inference_mode():
+                projected = F.linear(projected_input, weight, bias)
+            projection_ok = (
+                tuple(projected.shape) == (batch, tokens, cfg["width"])
+                and bool(torch.isfinite(projected).all().item())
+            )
+            del weight, bias, projected_input
+            gc.collect()
+            if not projection_ok:
+                raise ValueError(f"{modality} aggregate projection output invalid")
+
+            connector = runtime_module.StandaloneEmbeddings1DConnector(
+                attention_head_dim=cfg["head_dim"],
+                num_attention_heads=cfg["heads"],
+                num_layers=8,
+                positional_embedding_max_pos=(4096,),
+                num_learnable_registers=0,
+                apply_gated_attention=True,
+                dtype=torch.float32,
+                device=torch.device("cpu"),
+            )
+            loaded = 0
+            for block_index, block in enumerate(connector.transformer_1d_blocks):
+                for runtime_name, parameter in block.state_dict().items():
+                    gguf_name = f"{cfg['prefix']}.transformer_1d_blocks.{block_index}.{runtime_name}"
+                    tensor = tensor_map.get(gguf_name)
+                    if tensor is None:
+                        raise KeyError(f"Missing GGUF connector tensor: {gguf_name}")
+                    elements = int(tensor.n_elements)
+                    if elements * 4 > 320 * 1024 * 1024:
+                        raise MemoryError(f"GGUF tensor exceeds 320 MiB safety limit: {gguf_name}")
+                    expected_shape = (
+                        tuple(reversed([int(v) for v in tensor.shape]))
+                        if parameter.ndim == 2
+                        else tuple(int(v) for v in tensor.shape)
+                    )
+                    if tuple(parameter.shape) != expected_shape:
+                        raise ValueError(f"GGUF shape mismatch: {gguf_name}")
+                    decoded = dequantize(tensor.data, tensor.tensor_type)
+                    if int(decoded.size) != elements or not np.isfinite(decoded).all():
+                        raise ValueError(f"Invalid GGUF payload: {gguf_name}")
+                    source = np.asarray(decoded).reshape(expected_shape).copy()
+                    with torch.no_grad():
+                        parameter.copy_(torch.from_numpy(source).to(dtype=parameter.dtype))
+                    quantization_types[getattr(tensor.tensor_type, "name", str(tensor.tensor_type))] += 1
+                    loaded += 1
+                    del decoded, source
+                gc.collect()
+
+            connector_input = projected.to(dtype=torch.float32)
+            with torch.inference_mode():
+                conditioned, _ = connector(connector_input)
+            connector_ok = (
+                loaded == 128
+                and tuple(conditioned.shape) == (batch, tokens, cfg["width"])
+                and bool(torch.isfinite(conditioned).all().item())
+            )
+            reports[modality] = {
+                "projection_output_shape": list(projected.shape),
+                "connector_blocks_loaded": 8,
+                "connector_parameters_loaded": loaded,
+                "connector_input_shape": list(connector_input.shape),
+                "conditioned_output_shape": list(conditioned.shape),
+                "projection_finite": projection_ok,
+                "conditioned_output_finite": bool(torch.isfinite(conditioned).all().item()),
+                "pipeline_ok": connector_ok,
+            }
+            del projected, connector_input, conditioned, connector
+            gc.collect()
+            if not connector_ok:
+                raise ValueError(f"{modality} connector pipeline output invalid")
+
+    del features, tensor_map, reader
+    gc.collect()
+    return {
+        "modalities": reports,
+        "synthetic_gemma_hidden_shape": [batch, tokens, embedding_dim, layers],
+        "feature_shape": [batch, tokens, 188160],
+        "quantization_types": dict(sorted(quantization_types.items())),
+        "memory_mode": "CPU BF16 aggregate projection; CPU FP32 beta connector; actual V2 projection safetensors and actual GGUF connector tensors; modalities sequential; no CUDA",
+        "scope": "Execute the V2 49-layer feature preparation and actual modality projection, then load and execute all eight actual GGUF connector blocks on the projected tokens. Registers are excluded here because their 8-to-1024 expansion is independently validated; Gemma inference and full 1024-token attention are excluded.",
+        "pipeline_ok": all(item["pipeline_ok"] for item in reports.values()),
+    }
+
+
+@app.post("/api/test/beta-conditioning-pipeline")
+def beta_conditioning_pipeline_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        projection_path = Path(str(payload.get("connector_path", DEFAULT_CONNECTOR))).expanduser()
+        gguf_path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _test_beta_conditioning_pipeline(projection_path, gguf_path)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONDITIONING-PIPELINE-001",
+            "result": "PASS" if report["pipeline_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta conditioning pipeline failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-CONDITIONING-PIPELINE-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
