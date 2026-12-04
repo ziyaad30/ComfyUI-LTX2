@@ -67,6 +67,8 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="betaVaeRun" onclick="runBetaVaeSchemaTest()">Validate LTX-2.3 beta VAE schemas</button>
 <button id="betaVaePayloadRun" onclick="runBetaVaePayloadTest()" style="margin:8px 0 0">Read and validate VAE payloads</button>
 <button id="betaVaeLoadRun" onclick="runBetaVaeLoadTest()" style="margin:8px 0 0">Test beta VAE weight loading</button>
+<p class="note">Runs tiny synthetic video/audio encode → decode smoke tests on CUDA, one VAE at a time. No files are saved.</p>
+<button id="betaVaeRoundtripRun" onclick="runBetaVaeRoundtripTest()" style="margin:8px 0 0">Test beta VAE encode → decode</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -255,6 +257,17 @@ async function runBetaVaeLoadTest(){
   fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
  }catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta VAE weight loading";}
+}
+async function runBetaVaeRoundtripTest(){
+ const button=document.getElementById("betaVaeRoundtripRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running beta VAE round trips…";report.textContent="Running tiny video and audio encode/decode tests sequentially on CUDA…";
+ try{
+  const response=await fetch("/api/test/beta-vae-roundtrip",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
+  const body=await response.text();let result;
+  try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
+ }catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta VAE encode → decode";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -2323,6 +2336,97 @@ def beta_vae_weight_load_test():
         log.error("Beta VAE weight load test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-VAE-WEIGHT-LOAD-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+def _test_beta_vae_roundtrip(video_path: Path, audio_path: Path) -> dict:
+    import gc
+    import torch
+    from standalone_video_vae.runtime import StandaloneVideoVAE
+    from standalone_audio_vae.runtime import StandaloneAudioVAE
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is required for the beta VAE round-trip test; CPU fallback is disabled.")
+
+    results = {}
+    video = None
+    try:
+        video = StandaloneVideoVAE(str(video_path), allow_tiled_fallback=True)
+        pixels = torch.zeros((1, 32, 32, 3), dtype=torch.float32)
+        video_latents = video.encode(pixels)
+        video_pixels = video.decode(video_latents)
+        torch.cuda.synchronize()
+        results["video"] = {
+            "encode_shape": list(video_latents.shape),
+            "decode_shape": list(video_pixels.shape),
+            "encode_finite": bool(torch.isfinite(video_latents).all().item()),
+            "decode_finite": bool(torch.isfinite(video_pixels).all().item()),
+            "roundtrip_ok": bool(torch.isfinite(video_latents).all().item() and torch.isfinite(video_pixels).all().item() and video_pixels.ndim == 5 and video_pixels.shape[0] == 1 and video_pixels.shape[-1] == 3),
+        }
+    finally:
+        if video is not None:
+            video.close()
+            del video
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    audio = None
+    try:
+        audio = StandaloneAudioVAE(str(audio_path), device="cuda")
+        channels = int(audio.model.autoencoder.encoder.in_channels)
+        waveform = torch.zeros((1, channels, 4096), dtype=torch.float32)
+        audio_latents = audio.encode(waveform, sample_rate=audio.model.sample_rate)
+        decoded_audio = audio.decode(audio_latents)
+        torch.cuda.synchronize()
+        results["audio"] = {
+            "encode_shape": list(audio_latents.shape),
+            "decode_shape": list(decoded_audio.shape),
+            "encode_finite": bool(torch.isfinite(audio_latents).all().item()),
+            "decode_finite": bool(torch.isfinite(decoded_audio).all().item()),
+            "roundtrip_ok": bool(torch.isfinite(audio_latents).all().item() and torch.isfinite(decoded_audio).all().item() and decoded_audio.ndim == 3 and decoded_audio.shape[0] == 1),
+        }
+    finally:
+        if audio is not None:
+            audio.close()
+            del audio
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    return {
+        "modalities": results,
+        "roundtrip_ok": all(item["roundtrip_ok"] for item in results.values()),
+        "memory_mode": "CUDA inference; tiny synthetic inputs; video and audio loaded and executed sequentially; no disk writes",
+        "scope": "Runs one-frame 32x32 video and 4096-sample audio encode/decode smoke tests. Checks output shapes and finite values; does not save outputs.",
+    }
+
+
+@app.post("/api/test/beta-vae-roundtrip")
+def beta_vae_roundtrip_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        video_path = Path(str(payload.get("video_vae_path", "")).strip()).expanduser()
+        audio_path = Path(str(payload.get("audio_vae_path", "")).strip()).expanduser()
+        if not str(video_path) or not str(audio_path):
+            raise ValueError("Both beta VAE checkpoint paths are required")
+        report = _test_beta_vae_roundtrip(video_path, audio_path)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-ROUNDTRIP-001",
+            "result": "PASS" if report["roundtrip_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta VAE round-trip test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-ROUNDTRIP-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
