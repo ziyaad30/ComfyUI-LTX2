@@ -300,6 +300,12 @@ class SinglePoolPrefetch:
         }
         self._released = False
 
+    def _stage_block(self, block_index):
+        batch = self.Batch(self)
+        block = self.block_type(self.reader, block_index, batch)
+        return {"block": block, "batch": batch, "index": block_index}
+
+
 def validate_host_prefetch_buffer() -> dict[str, Any]:
     """Fast CPU-only regression test for pinned-buffer writes from a worker thread."""
     import torch
@@ -331,12 +337,6 @@ def validate_host_prefetch_buffer() -> dict[str, Any]:
         "disk_writes": 0,
         "production_files_modified": False,
     }
-
-
-    def _stage_block(self, block_index):
-        batch = self.Batch(self)
-        block = self.block_type(self.reader, block_index, batch)
-        return {"block": block, "batch": batch, "index": block_index}
 
     def _prefetch_worker(self, block_index):
         started = time.perf_counter()
