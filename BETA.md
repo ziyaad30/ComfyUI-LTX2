@@ -26,7 +26,7 @@ audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
 <badge>USER-CONFIRMED WORKING</badge>
 
 - A real I2V generation has now been confirmed by the user to produce **working video and audio**.
-- The confirming test used **1.00 second / 25 frames** at **256×256**.
+- The confirming test used **1.00 second / 25 frames** at **256×256 and 4 sampling steps**.
 - A preceding 9-frame test looked better than the earlier broken output, but its audio sounded poor. The subsequent 25-frame test is the one confirmed as working for both video and audio.
 - I2V is routed through its own engine, `studio/beta_i2v_engine_v23.py`, which subclasses the shared Beta engine and sets `causal_temporal_positioning = True`.
 - The I2V engine rejects non-I2V jobs. The Beta app routes T2V jobs to `LTX23BetaEngine` and I2V jobs to `LTX23BetaI2VEngine`.
@@ -45,11 +45,12 @@ audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
 - The streamed transformer executes 48 blocks per denoising step.
 - Video and audio are sampled together and decoded with their separate VAEs. The output writer combines the generated video and audio into the MP4.
 - The current Beta checkpoint validation accepts the LTX-2.3 **Distilled GGUF** only. Do not use the Dev GGUF with this sampler; Dev requires a different sampling schedule.
-- The distilled schedule has 8 intervals by default. The Beta UI currently allows 1–50 sampling steps; the sampler interpolates the checkpoint's sigma curve when a different step count is selected.
+- Both user-confirmed T2V and I2V runs used **4 sampling steps**. Sampling steps must remain user-configurable: do not hard-code a fixed step count or impose an arbitrary upper limit. The UI default is 8, but the user can choose the count. The sampler interpolates the distilled checkpoint sigma curve to the requested positive integer step count; its native schedule contains 8 intervals.
 - CUDA is required. CPU inference fallback is disabled.
 
 ## Keep these working paths stable
 
+- Do not hard-code or cap the sampling-step count. Both confirmed T2V and I2V generations completed at 4 steps. Keep the count user-configurable and interpolate the checkpoint sigma curve for the selected positive integer.
 - Do not change the T2V velocity-to-X0 formulas or T2V temporal-positioning setting without a reproducible failure and source-level evidence.
 - Do not change I2V reference-mask semantics, clean-reference handling, or I2V causal temporal positioning without a reproducible failure and source-level evidence.
 - Make future I2V changes in the I2V-specific path wherever possible. Avoid changing shared behavior that could affect T2V.
@@ -74,9 +75,9 @@ These are the source revisions inspected when this handoff was written:
 
 | File | Blob SHA |
 |---|---|
-| `studio/beta_app.py` | `b771e6bf679de0a500887afb9030fac1bc259351` |
-| `studio/beta_engine_v23.py` | `8ad6ea9b807c8fc1bd6a1a8d1c1a0db2de731e71` |
+| `studio/beta_app.py` | `8cf29f773b18b07897866ef438c4650967459b0f` |
+| `studio/beta_engine_v23.py` | `c38d5147fe51c35a59cf4f31291235ad505c4e2e` |
 | `studio/beta_i2v_engine_v23.py` | `0c5e4e86ec3c718bfa3c1db6b087be6cda41069f` |
-| `beta_sampler_v23.py` | `11f0328053f8ff8fc2353d507fbd3511468c160b` |
+| `beta_sampler_v23.py` | `28910300e6918d36622685486ea3f2332701682e` |
 
 These hashes identify the inspected files, not a claim that every possible resolution, duration, prompt, or step count has been tested.
