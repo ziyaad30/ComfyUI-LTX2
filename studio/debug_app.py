@@ -58,6 +58,14 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="realPipelineRun" onclick="runBetaRealConditioningPipelineTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 conditioning</button>
 <button id="realRegisterRun" onclick="runBetaRealConditioningRegistersTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 + registers (1024 tokens)</button>
 </section>
+<section class="panel"><strong>Beta VAE architecture compatibility</strong>
+<label for="betaVideoVae">LTX-2.3 video VAE checkpoint</label>
+<input id="betaVideoVae" value="C:/Users/User/PycharmProjects/pythonProject/models/vae/ltx-2.3-22b-distilled_video_vae.safetensors">
+<label for="betaAudioVae">LTX-2.3 audio VAE checkpoint</label>
+<input id="betaAudioVae" value="C:/Users/User/PycharmProjects/pythonProject/models/vae/ltx-2.3-22b-distilled_audio_vae.safetensors">
+<p class="note">Builds both standalone VAE architectures on PyTorch meta device and compares every checkpoint tensor key and shape. No tensor payloads, CUDA allocation, disk writes, or production changes.</p>
+<button id="betaVaeRun" onclick="runBetaVaeSchemaTest()">Validate LTX-2.3 beta VAE schemas</button>
+</section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
 let fullReport="";
@@ -212,6 +220,17 @@ async function runBetaGemmaCaptureTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test real Gemma V2 capture";}
+}
+async function runBetaVaeSchemaTest(){
+ const button=document.getElementById("betaVaeRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Checking beta VAE schemas…";report.textContent="Building video/audio VAE model graphs on meta device and comparing checkpoint headers…";
+ try{
+  const response=await fetch("/api/test/beta-vae-schema",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({video_vae_path:document.getElementById("betaVideoVae").value,audio_vae_path:document.getElementById("betaAudioVae").value})});
+  const body=await response.text();let result;
+  try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
+ }catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Validate LTX-2.3 beta VAE schemas";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -1998,6 +2017,129 @@ def beta_gemma_v2_capture_test():
             "disk_writes": False,
             "production_files_modified": False,
         }), 500
+
+
+def _test_beta_vae_schema(video_path: Path, audio_path: Path) -> dict:
+    import gc
+    import json
+    import torch
+    from safetensors import safe_open
+    from standalone_video_vae.causal_video_autoencoder import VideoVAE
+    from standalone_audio_vae.audio_vae import AudioVAE
+
+    results = {}
+    paths = {"video": video_path, "audio": audio_path}
+    for modality, path in paths.items():
+        if not path.is_file():
+            raise FileNotFoundError(f"{modality} VAE checkpoint not found: {path}")
+
+    with safe_open(str(video_path), framework="pt", device="cpu") as checkpoint:
+        metadata = checkpoint.metadata() or {}
+        raw_config = metadata.get("config")
+        if not raw_config:
+            raise ValueError("Video VAE checkpoint is missing config metadata")
+        root = json.loads(raw_config)
+        config = root.get("vae", root)
+        with torch.device("meta"):
+            model = VideoVAE(version=2, config=config)
+        model_state = model.state_dict()
+        checkpoint_keys = set(checkpoint.keys())
+        legacy = {
+            "per_channel_statistics.channel",
+            "per_channel_statistics.mean-of-stds",
+            "per_channel_statistics.mean-of-stds_over_std-of-means",
+        }
+        active_checkpoint_keys = checkpoint_keys - legacy
+        model_keys = set(model_state)
+        missing = model_keys - active_checkpoint_keys
+        unexpected = active_checkpoint_keys - model_keys
+        mismatches = [
+            key for key in model_keys & active_checkpoint_keys
+            if tuple(model_state[key].shape) != tuple(checkpoint.get_slice(key).get_shape())
+        ]
+        results["video"] = {
+            "checkpoint_tensor_count": len(checkpoint_keys),
+            "model_tensor_count": len(model_keys),
+            "legacy_statistics_count": len(checkpoint_keys & legacy),
+            "missing_count": len(missing),
+            "unexpected_count": len(unexpected),
+            "shape_mismatch_count": len(mismatches),
+            "config_class": config.get("_class_name"),
+            "latent_channels": int(config.get("latent_channels", 0)),
+            "schema_ok": not (missing or unexpected or mismatches),
+        }
+        del model_state, model
+    gc.collect()
+
+    with safe_open(str(audio_path), framework="pt", device="cpu") as checkpoint:
+        metadata = checkpoint.metadata() or {}
+        if not metadata.get("config"):
+            raise ValueError("Audio VAE checkpoint is missing config metadata")
+        with torch.device("meta"):
+            model = AudioVAE(metadata)
+        model_state = model.state_dict()
+        mapped_checkpoint = {}
+        for key in checkpoint.keys():
+            if key.startswith("audio_vae."):
+                mapped_checkpoint["autoencoder." + key[len("audio_vae."):]] = key
+            elif key.startswith("vocoder."):
+                mapped_checkpoint[key] = key
+        model_keys = set(model_state)
+        checkpoint_keys = set(mapped_checkpoint)
+        missing = model_keys - checkpoint_keys
+        unexpected = checkpoint_keys - model_keys
+        mismatches = [
+            key for key in model_keys & checkpoint_keys
+            if tuple(model_state[key].shape) != tuple(checkpoint.get_slice(mapped_checkpoint[key]).get_shape())
+        ]
+        results["audio"] = {
+            "checkpoint_tensor_count": len(checkpoint.keys()),
+            "model_tensor_count": len(model_keys),
+            "missing_count": len(missing),
+            "unexpected_count": len(unexpected),
+            "shape_mismatch_count": len(mismatches),
+            "config_present": True,
+            "schema_ok": not (missing or unexpected or mismatches),
+        }
+        del model_state, model
+    gc.collect()
+    return {
+        "modalities": results,
+        "schema_ok": all(item["schema_ok"] for item in results.values()),
+        "memory_mode": "PyTorch meta device; safetensors headers only; no parameter storage allocated; no CUDA",
+        "scope": "Compare the LTX-2.3 beta video and audio VAE checkpoint keys and tensor shapes against the standalone model graphs. Does not load payloads or run encode/decode.",
+    }
+
+
+@app.post("/api/test/beta-vae-schema")
+def beta_vae_schema_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        video_path = Path(str(payload.get("video_vae_path", "")).strip()).expanduser()
+        audio_path = Path(str(payload.get("audio_vae_path", "")).strip()).expanduser()
+        if not str(video_path) or not str(audio_path):
+            raise ValueError("Both beta VAE checkpoint paths are required")
+        report = _test_beta_vae_schema(video_path, audio_path)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-SCHEMA-001",
+            "result": "PASS" if report["schema_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta VAE schema test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-VAE-SCHEMA-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
 
 
 if __name__ == "__main__":
