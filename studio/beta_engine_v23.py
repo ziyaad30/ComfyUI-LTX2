@@ -18,6 +18,8 @@ log = logging.getLogger("LTX23BetaStudio")
 class LTX23BetaEngine:
     """Isolated LTX-2.3 Studio T2V engine using V2 conditioning and the 2.3 sampler."""
 
+    causal_temporal_positioning = False
+
     def __init__(self) -> None:
         self._message = "Checking CUDA and configured model files."
         self._ready = False
@@ -413,7 +415,7 @@ class LTX23BetaEngine:
                 audio_template=audio_latent,
                 frame_rate=frame_rate,
                 seed=seed,
-                causal_temporal_positioning=False,
+                causal_temporal_positioning=self.causal_temporal_positioning,
                 working_set_trim_interval=15,
                 cancel_event=cancel_event,
                 progress_callback=sampler_progress,
