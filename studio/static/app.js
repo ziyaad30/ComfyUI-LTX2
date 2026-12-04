@@ -93,8 +93,6 @@ function showJobResult(result) {
 
 let etaSamplingStartedAt = null;
 let etaLastPercent = 0;
-let etaLastEstimateSeconds = null;
-let etaLastUpdatedAt = null;
 
 function formatETA(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "Calculating…";
@@ -109,8 +107,6 @@ function formatETA(seconds) {
 function resetETA() {
   etaSamplingStartedAt = null;
   etaLastPercent = 0;
-  etaLastEstimateSeconds = null;
-  etaLastUpdatedAt = null;
   byId("metric-eta").textContent = "Calculating…";
 }
 
@@ -126,23 +122,9 @@ function updateETA(progress) {
       return;
     }
     const elapsed = (performance.now() - etaSamplingStartedAt) / 1000;
-    if (fraction <= 0.002) {
-      byId("metric-eta").textContent = "Calculating…";
-      return;
-    }
-
-    // Keep the displayed ETA stable: count the previous estimate down between
-    // updates, and only accept a newly calculated estimate when it is lower.
-    const now = performance.now();
-    const calculated = (elapsed / fraction) * (1 - fraction);
-    const countedDown = etaLastEstimateSeconds === null || etaLastUpdatedAt === null
-      ? calculated
-      : Math.max(0, etaLastEstimateSeconds - (now - etaLastUpdatedAt) / 1000);
-    etaLastEstimateSeconds = Math.min(calculated, countedDown);
-    etaLastUpdatedAt = now;
-    byId("metric-eta").textContent = etaLastEstimateSeconds < 1
-      ? "Finishing…"
-      : formatETA(etaLastEstimateSeconds);
+    byId("metric-eta").textContent = fraction > 0.002
+      ? formatETA((elapsed / fraction) * (1 - fraction))
+      : "Calculating…";
   } else if (etaSamplingStartedAt !== null) {
     byId("metric-eta").textContent = "Finishing…";
   }
