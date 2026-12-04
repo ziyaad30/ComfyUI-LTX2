@@ -41,6 +41,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <p class="note">Reads tensor names and shapes only. No tensor payloads, CUDA, or disk writes.</p>
 <button id="ggufRun" onclick="runGgufTest()">Inspect GGUF connector weights</button>
 <button id="schemaRun" onclick="runConnectorSchemaTest()" style="margin-left:8px">Validate full connector schema</button>
+<button id="runtimeRun" onclick="runRuntimeCompatibilityTest()" style="margin:8px 0 0">Compare standalone runtime</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -76,6 +77,16 @@ async function runConnectorSchemaTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Validate full connector schema";}
+}
+async function runRuntimeCompatibilityTest(){
+ const button=document.getElementById("runtimeRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Comparing runtime architecture…";report.textContent="Comparing GGUF block schema with the standalone module on PyTorch meta device…";
+ try{const response=await fetch("/api/test/gguf-runtime-compatibility",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Compare standalone runtime";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -363,6 +374,132 @@ def gguf_connector_schema_test():
         log.error("GGUF connector schema validation failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-GGUF-CONNECTOR-SCHEMA-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+def _compare_gguf_runtime_compatibility(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        import torch
+        from gguf import GGUFReader
+        import importlib.util
+    except ImportError as exc:
+        raise RuntimeError(f"Required diagnostic dependency is unavailable: {exc.name}") from exc
+
+    runtime_path = Path(__file__).parent / "standalone_runtime" / "embeddings_connector.py"
+    if not runtime_path.is_file():
+        raise FileNotFoundError(f"Standalone connector module not found: {runtime_path}")
+    spec = importlib.util.spec_from_file_location("ltx23_runtime_connector_diagnostic", runtime_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load standalone connector module for architecture inspection")
+    runtime_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime_module)
+
+    reader = GGUFReader(str(path), mode="r")
+    tensor_map = {str(t.name): t for t in reader.tensors}
+    modalities = {
+        "video": {"prefix": "video_embeddings_connector", "width": 4096, "heads": 32, "head_dim": 128},
+        "audio": {"prefix": "audio_embeddings_connector", "width": 2048, "heads": 32, "head_dim": 64},
+    }
+    results = {}
+    all_compatible = True
+
+    for modality, cfg in modalities.items():
+        prefix = cfg["prefix"]
+        module = runtime_module.StandaloneEmbeddings1DConnector(
+            attention_head_dim=cfg["head_dim"],
+            num_attention_heads=cfg["heads"],
+            num_layers=8,
+            positional_embedding_max_pos=[4096],
+            num_learnable_registers=128,
+            dtype=torch.float16,
+            device=torch.device("meta"),
+        )
+        runtime_state = {key: [int(v) for v in tensor.shape] for key, tensor in module.state_dict().items()}
+        del module
+
+        runtime_block = {
+            key[len("transformer_1d_blocks.0."):]: shape
+            for key, shape in runtime_state.items()
+            if key.startswith("transformer_1d_blocks.0.")
+        }
+        gguf_block = {}
+        marker = prefix + ".transformer_1d_blocks.0."
+        for name, tensor in tensor_map.items():
+            if name.startswith(marker):
+                gguf_block[name[len(marker):]] = [int(v) for v in tensor.shape]
+
+        runtime_register = runtime_state.get("learnable_registers")
+        gguf_register = tensor_map.get(prefix + ".learnable_registers")
+        register_expected = list(reversed(runtime_register)) if runtime_register else None
+        register_actual = [int(v) for v in gguf_register.shape] if gguf_register is not None else None
+
+        missing_runtime = sorted(set(gguf_block) - set(runtime_block))
+        runtime_only = sorted(set(runtime_block) - set(gguf_block))
+        shape_mismatches = []
+        for key in sorted(set(gguf_block) & set(runtime_block)):
+            expected = list(reversed(runtime_block[key])) if len(runtime_block[key]) == 2 else runtime_block[key]
+            if gguf_block[key] != expected:
+                shape_mismatches.append({
+                    "key": key,
+                    "gguf_shape": gguf_block[key],
+                    "runtime_expected_gguf_shape": expected,
+                })
+
+        register_ok = register_actual == register_expected
+        compatible = (
+            len(runtime_block) == 14
+            and not missing_runtime
+            and not runtime_only
+            and not shape_mismatches
+            and register_ok
+        )
+        results[modality] = {
+            "target": {"layers": 8, "heads": cfg["heads"], "head_dim": cfg["head_dim"], "width": cfg["width"]},
+            "runtime_block_tensor_count": len(runtime_block),
+            "gguf_block_tensor_count": len(gguf_block),
+            "missing_runtime_keys": missing_runtime[:6],
+            "runtime_only_keys": runtime_only[:4],
+            "shape_mismatch_count": len(shape_mismatches),
+            **({"shape_mismatches": shape_mismatches[:3]} if shape_mismatches else {}),
+            "register_shape_ok": register_ok,
+            "compatible": compatible,
+        }
+        all_compatible = all_compatible and compatible
+
+    return {
+        "tensor_count": len(reader.tensors),
+        "runtime_architecture_compatible": all_compatible,
+        "modalities": results,
+        "memory_mode": "PyTorch meta device; no parameter storage allocated",
+    }
+
+
+@app.post("/api/test/gguf-runtime-compatibility")
+def gguf_runtime_compatibility_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _compare_gguf_runtime_compatibility(path)
+        return jsonify({
+            "test_id": "LTX23-GGUF-RUNTIME-COMPAT-001",
+            "result": "PASS" if report["runtime_architecture_compatible"] else "INCOMPATIBLE",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("GGUF runtime compatibility test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-GGUF-RUNTIME-COMPAT-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
