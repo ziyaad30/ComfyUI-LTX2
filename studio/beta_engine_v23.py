@@ -137,8 +137,7 @@ class LTX23BetaEngine:
             )
         return vae
 
-    @staticmethod
-    def _load_video_vae(path: str):
+    def _load_video_vae(self, path: str):
         import torch
 
         runtime = self._core("studio.standalone_video_vae.runtime")
@@ -152,8 +151,8 @@ class LTX23BetaEngine:
         vae.downscale_index_formula = (8, 32, 32)
         return vae
 
-    @staticmethod
     def _prepare_i2v_video_latent(
+        self,
         image_path: str,
         width: int,
         height: int,
@@ -188,7 +187,7 @@ class LTX23BetaEngine:
             pixels.movedim(-1, 1), width, height, "bilinear", "center"
         ).movedim(1, -1).clamp(0.0, 1.0)
 
-        video_vae = LTX23BetaEngine._load_video_vae(video_vae_path)
+        video_vae = self._load_video_vae(video_vae_path)
         try:
             image_latent = video_vae.encode(pixels)
         finally:
