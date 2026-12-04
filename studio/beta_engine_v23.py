@@ -211,7 +211,7 @@ class LTX23BetaEngine:
             if not prompt:
                 raise ValueError("Enter a prompt first.")
 
-            steps = int(payload.get("steps", 4))
+            steps = int(payload.get("steps", 8))
             frame_rate = float(payload.get("frame_rate", 24.0))
             width = int(payload.get("width", 768))
             height = int(payload.get("height", 512))
@@ -226,8 +226,10 @@ class LTX23BetaEngine:
                 duration_seconds = (frames - 1) / frame_rate
             seed = int(payload.get("seed", 0))
 
-            if not 1 <= steps <= 50:
-                raise ValueError("Sampling steps must be between 1 and 50.")
+            if steps != 8:
+                raise ValueError(
+                    "This LTX-2.3 distilled-1.1 checkpoint requires exactly 8 sampling steps."
+                )
             if not 1 <= frame_rate <= 120:
                 raise ValueError("Frame rate must be between 1 and 120.")
             if width < 64 or height < 64 or width % 32 or height % 32:

@@ -17,6 +17,9 @@ VIDEO_DIM=4096
 AUDIO_DIM=2048
 VIDEO_CONTEXT_DIM=4096
 AUDIO_CONTEXT_DIM=2048
+# LTX-2.3 distilled GGUF config: timestep_scale_multiplier=1000 and
+# av_ca_timestep_scale_multiplier=1000, so AV gate AdaLN sees sigma * 1000.
+AV_CA_TIMESTEP_SCALE_MULTIPLIER=1000.0
 HEADS=32
 VIDEO_HEAD_DIM=128
 AUDIO_HEAD_DIM=64
@@ -305,6 +308,8 @@ class GGUFBlockWeights:
             a_cross_ss_ts = torch.zeros((batch, audio_tokens, 4, AUDIO_DIM), device="cuda", dtype=torch.float32)
             v_cross_gate_ts = torch.zeros((batch, video_tokens, 1, VIDEO_DIM), device="cuda", dtype=torch.float32)
             a_cross_gate_ts = torch.zeros((batch, audio_tokens, 1, AUDIO_DIM), device="cuda", dtype=torch.float32)
+            v_prompt_ts = torch.zeros((batch, 1, 2, VIDEO_DIM), device="cuda", dtype=torch.float32)
+            a_prompt_ts = torch.zeros((batch, 1, 2, AUDIO_DIM), device="cuda", dtype=torch.float32)
         else:
             v_ts, a_ts = modulation["video_timestep"], modulation["audio_timestep"]
             if ffn_reference_capture is not None:
@@ -346,15 +351,18 @@ class GGUFBlockWeights:
         v_text_input = video * torch.rsqrt(video.square().mean(dim=-1, keepdim=True) + ACTIVATION_NORM_EPS)
         v_q_shift, v_q_scale, v_q_gate = self.ada(v_table, v_ts, 6, 9)
         v_text_input = v_text_input * (1.0 + v_q_scale) + v_q_shift
-        v_kv_shift, v_kv_scale = v_prompt_table.unbind(dim=0)
-        v_text_context = video_context * (1.0 + v_kv_scale.view(1, 1, -1)) + v_kv_shift.view(1, 1, -1)
+        v_prompt_mod = v_prompt_table.view(1, 1, 2, VIDEO_DIM) + (
+            modulation["video_prompt_timestep"] if modulation is not None else v_prompt_ts
+        )
+        v_kv_shift, v_kv_scale = v_prompt_mod.unbind(dim=2)
+        v_text_context = video_context * (1.0 + v_kv_scale) + v_kv_shift
         v_text = self.attention(
             "attn2", v_text_input, v_text_context, VIDEO_DIM, VIDEO_DIM,
             HEADS, VIDEO_HEAD_DIM, mask=attention_mask,
         )
         video = video + v_text * v_q_gate
         del v_shift, v_scale, v_gate, v_input, v_attn, v_text_input, v_text
-        del v_q_shift, v_q_scale, v_q_gate, v_kv_shift, v_kv_scale, v_text_context
+        del v_q_shift, v_q_scale, v_q_gate, v_kv_shift, v_kv_scale, v_prompt_mod, v_text_context
 
         # Audio self-attention and text cross-attention.
         a_shift, a_scale = self.ada(a_table, a_ts, 0, 2)
@@ -371,8 +379,11 @@ class GGUFBlockWeights:
         a_text_input = audio * torch.rsqrt(audio.square().mean(dim=-1, keepdim=True) + ACTIVATION_NORM_EPS)
         a_q_shift, a_q_scale, a_q_gate = self.ada(a_table, a_ts, 6, 9)
         a_text_input = a_text_input * (1.0 + a_q_scale) + a_q_shift
-        a_kv_shift, a_kv_scale = a_prompt_table.unbind(dim=0)
-        a_text_context = audio_context * (1.0 + a_kv_scale.view(1, 1, -1)) + a_kv_shift.view(1, 1, -1)
+        a_prompt_mod = a_prompt_table.view(1, 1, 2, AUDIO_DIM) + (
+            modulation["audio_prompt_timestep"] if modulation is not None else a_prompt_ts
+        )
+        a_kv_shift, a_kv_scale = a_prompt_mod.unbind(dim=2)
+        a_text_context = audio_context * (1.0 + a_kv_scale) + a_kv_shift
         a_text = self.attention(
             "audio_attn2", a_text_input, a_text_context, AUDIO_DIM, AUDIO_DIM,
             HEADS, AUDIO_HEAD_DIM, mask=attention_mask,
@@ -381,7 +392,7 @@ class GGUFBlockWeights:
         if stage_trace is not None:
             stage_trace["audio_text"] = audio.float().square().mean().sqrt().item()
         del a_shift, a_scale, a_gate, a_input, a_attn, a_text_input, a_text
-        del a_q_shift, a_q_scale, a_q_gate, a_kv_shift, a_kv_scale, a_text_context
+        del a_q_shift, a_q_scale, a_q_gate, a_kv_shift, a_kv_scale, a_prompt_mod, a_text_context
 
         # Bidirectional AV exchange uses snapshots taken before either direction.
         video_pre_av = video
@@ -476,6 +487,7 @@ class GGUFBlockWeights:
 
         del v_table, a_table, v_prompt_table, a_prompt_table, a2v_audio_table, a2v_video_table
         del v_ts, a_ts, v_cross_ss_ts, a_cross_ss_ts, v_cross_gate_ts, a_cross_gate_ts
+        del v_prompt_ts, a_prompt_ts
         del v_shift, v_scale, v_ff_input, v_ff, v_ff_gate
         del a_shift, a_scale, a_ff_input, a_ff, a_ff_gate
         return video, audio
@@ -545,8 +557,24 @@ def _make_modulation(w, b, nv, na, t, video_timestep_values=None):
         "audio_timestep": _adaln(w, "audio_adaln_single", ta, AUDIO_DIM, 9),
         "video_cross_scale_shift": _adaln(w, "av_ca_video_scale_shift_adaln_single", tv, VIDEO_DIM, 4),
         "audio_cross_scale_shift": _adaln(w, "av_ca_audio_scale_shift_adaln_single", ta, AUDIO_DIM, 4),
-        "video_cross_gate": _adaln(w, "av_ca_a2v_gate_adaln_single", video_gate_t, VIDEO_DIM, 1, 1.0),
-        "audio_cross_gate": _adaln(w, "av_ca_v2a_gate_adaln_single", audio_gate_t, AUDIO_DIM, 1, 1.0),
+        "video_cross_gate": _adaln(
+            w, "av_ca_a2v_gate_adaln_single", video_gate_t, VIDEO_DIM, 1,
+            AV_CA_TIMESTEP_SCALE_MULTIPLIER,
+        ),
+        "audio_cross_gate": _adaln(
+            w, "av_ca_v2a_gate_adaln_single", audio_gate_t, AUDIO_DIM, 1,
+            AV_CA_TIMESTEP_SCALE_MULTIPLIER,
+        ),
+        # LTX-2.3 has_prompt_adaln=true: prompt-side K/V scale and shift are
+        # timestep-conditioned, not just the static per-block table.
+        "video_prompt_timestep": _adaln(
+            w, "prompt_adaln_single", tv.max(dim=1, keepdim=True).values,
+            VIDEO_DIM, 2,
+        ),
+        "audio_prompt_timestep": _adaln(
+            w, "audio_prompt_adaln_single", ta.max(dim=1, keepdim=True).values,
+            AUDIO_DIM, 2,
+        ),
     }
     for key, n in (("video_timestep",nv),("video_cross_scale_shift",nv),("video_cross_gate",nv),
                    ("audio_timestep",na),("audio_cross_scale_shift",na),("audio_cross_gate",na)):
@@ -844,23 +872,35 @@ def _prepare_video_mask(video_template, samples):
     return mask
 
 def _sigma_schedule(steps):
+    # Exact Lightricks distilled-1.1 schedule. These nine values define eight
+    # trained denoising intervals; interpolating them to arbitrary step counts
+    # is not a valid substitute and can leave the output looking like noise.
     base=(1.0,0.99375,0.9875,0.98125,0.975,0.909375,0.725,0.421875,0.0)
-    steps=int(steps)
-    if not 1<=steps<=50: raise ValueError("steps must be between 1 and 50")
-    if steps==8:return base
-    vals=[]
-    for i in range(steps+1):
-        p=(i/steps)*8; left=min(int(p),8); right=min(left+1,8); f=p-left
-        vals.append(float(base[left]*(1-f)+base[right]*f))
-    vals[0]=base[0]; vals[-1]=base[-1]
-    return tuple(vals)
+    if int(steps) != 8:
+        raise ValueError(
+            "This LTX-2.3 distilled-1.1 checkpoint requires its exact 8-step sigma schedule."
+        )
+    return base
 
 class LTX2GenerationCancelled(Exception):
     """Raised when a Studio generation is cooperatively interrupted."""
 
 
 def validate_checkpoint_schema(handle):
-    """Header-only validation of all 48 LTX-2.3 blocks before text/VAE work."""
+    """Header-only validation of all 48 LTX-2.3 blocks and global AdaLN modules."""
+    # LTX-2.3 config: has_prompt_adaln=true and AV timestep scale=1000.
+    # Reject incomplete global modulation schemas before loading Gemma/VAEs.
+    for prefix, width, coefficient in (
+        ("adaln_single", VIDEO_DIM, 9),
+        ("audio_adaln_single", AUDIO_DIM, 9),
+        ("av_ca_video_scale_shift_adaln_single", VIDEO_DIM, 4),
+        ("av_ca_audio_scale_shift_adaln_single", AUDIO_DIM, 4),
+        ("av_ca_a2v_gate_adaln_single", VIDEO_DIM, 1),
+        ("av_ca_v2a_gate_adaln_single", AUDIO_DIM, 1),
+        ("prompt_adaln_single", VIDEO_DIM, 2),
+        ("audio_prompt_adaln_single", AUDIO_DIM, 2),
+    ):
+        _validate_global_adaln(handle, prefix, width, coefficient)
     reports = []
     for block_index in range(48):
         block = GGUFBlockWeights(handle, block_index)
@@ -878,6 +918,8 @@ def validate_checkpoint_schema(handle):
         "tensors_per_block": 86,
         "attention_gate_modules_per_block": 6,
         "cross_attention_adaln": True,
+        "prompt_adaln": True,
+        "av_ca_timestep_scale_multiplier": AV_CA_TIMESTEP_SCALE_MULTIPLIER,
     }
 
 
