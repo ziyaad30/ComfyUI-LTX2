@@ -2615,5 +2615,155 @@ def beta_cuda_conditioning_test():
             gc_module.collect()
 
 
+@app.post("/api/test/beta-cuda-sampler-smoke")
+def beta_cuda_sampler_smoke_test():
+    """Run real Gemma conditioning and one complete 48-block CUDA denoising pass."""
+    started = time.perf_counter()
+    try:
+        import gc
+        import importlib
+        import sys
+        from types import ModuleType
+        import torch
+
+        payload = request.get_json(silent=True) or {}
+        gemma_path = Path(str(payload.get("gemma_path", DEFAULT_GEMMA)).strip()).expanduser()
+        projection_path = Path(str(payload.get("connector_path", DEFAULT_CONNECTOR)).strip()).expanduser()
+        gguf_path = Path(str(payload.get("gguf_path", DEFAULT_GGUF)).strip()).expanduser()
+        prompt = str(payload.get("prompt", "A red boat crossing a calm lake.")).strip()
+        if not prompt:
+            raise ValueError("Prompt cannot be empty.")
+        for label, model_path in (
+            ("Gemma GGUF", gemma_path),
+            ("V2 projection checkpoint", projection_path),
+            ("LTX-2.3 GGUF", gguf_path),
+        ):
+            if not model_path.is_file():
+                raise FileNotFoundError(f"{label} not found: {model_path}")
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is required; CPU fallback is disabled.")
+
+        repo_root = Path(__file__).resolve().parents[1]
+        package_name = "_ltx2_studio_core"
+        if package_name not in sys.modules:
+            package = ModuleType(package_name)
+            package.__path__ = [str(repo_root)]
+            package.__package__ = package_name
+            sys.modules[package_name] = package
+
+        gguf_module = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.gguf_mmap_v23")
+        runtime_module = importlib.import_module("_ltx2_studio_core.studio.standalone_runtime.runtime_model")
+        conditioning_module = importlib.import_module("_ltx2_studio_core.studio.beta_runtime.conditioning_v23")
+        sampler_module = importlib.import_module("_ltx2_studio_core.beta_sampler_v23")
+
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        handle = gguf_module.LTX23GGUFHandle(str(gguf_path))
+        runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
+        native_runtime = runtime_module.LTX2NativeRuntime(
+            runtime_model, handle, "LTX-2.3 beta diagnostic sampler"
+        )
+        schema = sampler_module.validate_checkpoint_schema(handle)
+        conditioning = conditioning_module.encode_prompt_v23(
+            prompt=prompt,
+            gemma_path=str(gemma_path),
+            projection_path=str(projection_path),
+            gguf_path=str(gguf_path),
+            gpu_layers=15,
+            gguf_reader=handle.reader,
+        )
+        del runtime_model
+        gc.collect()
+        torch.cuda.empty_cache()
+
+        # Tiny valid AV latents keep this diagnostic bounded while executing all 48 blocks.
+        video_template = {
+            "samples": torch.zeros((1, 128, 1, 2, 2), dtype=torch.float32),
+            "downscale_ratio_spacial": 32,
+        }
+        audio_template = {
+            "samples": torch.zeros((1, 8, 1, 16), dtype=torch.float32),
+            "type": "audio",
+        }
+        progress_events = []
+        def progress(event):
+            progress_events.append({
+                "step": event.get("step"),
+                "block": event.get("block"),
+                "percent": event.get("percent"),
+            })
+
+        sampled_video, sampled_audio = sampler_module.sample_block_swap(
+            native_model=native_runtime,
+            positive=conditioning,
+            video_template=video_template,
+            audio_template=audio_template,
+            frame_rate=24.0,
+            seed=12345,
+            causal_temporal_positioning=False,
+            working_set_trim_interval=15,
+            progress_callback=progress,
+            steps=1,
+        )
+        torch.cuda.synchronize()
+        video = sampled_video["samples"]
+        audio = sampled_audio["samples"]
+        if tuple(video.shape) != (1, 128, 1, 2, 2) or tuple(audio.shape) != (1, 8, 1, 16):
+            raise RuntimeError(
+                f"Sampler latent shape mismatch: video={tuple(video.shape)}, audio={tuple(audio.shape)}"
+            )
+        if not bool(torch.isfinite(video).all().item()) or not bool(torch.isfinite(audio).all().item()):
+            raise RuntimeError("Sampler returned NaN or Inf latent values")
+        if float(video.float().abs().max().item()) == 0 or float(audio.float().abs().max().item()) == 0:
+            raise RuntimeError("Sampler returned an all-zero AV latent")
+        if not any(item.get("block") == "48/48" for item in progress_events):
+            raise RuntimeError("Sampler did not report completion of transformer block 48/48")
+
+        return jsonify({
+            "test_id": "LTX23-BETA-CUDA-48BLOCK-SAMPLER-SMOKE-001",
+            "result": "PASS",
+            "prompt": prompt,
+            "transformer_blocks_validated": schema["blocks_ok"],
+            "transformer_blocks_executed": 48,
+            "denoising_steps": 1,
+            "sampler_progress_events": len(progress_events),
+            "video_latent_shape": list(video.shape),
+            "audio_latent_shape": list(audio.shape),
+            "video_latent_finite": True,
+            "audio_latent_finite": True,
+            "video_latent_rms": round(float(video.float().square().mean().sqrt().item()), 6),
+            "audio_latent_rms": round(float(audio.float().square().mean().sqrt().item()), 6),
+            "peak_cuda_allocated_mb": round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1),
+            "memory_mode": "Actual Gemma V2 conditioning; actual GGUF 48-block AV transformer; CUDA block-swapped weights; tiny synthetic latents; CPU fallback disabled",
+            "scope": "Executes every actual LTX-2.3 transformer block once and performs one Euler AV latent update. Diagnostic smoke test only; not a quality-generation test. No VAE decode or output files.",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.exception("Beta CUDA 48-block sampler smoke test failed")
+        return jsonify({
+            "test_id": "LTX23-BETA-CUDA-48BLOCK-SAMPLER-SMOKE-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+    finally:
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        try:
+            import gc
+            gc.collect()
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5555, debug=False, threaded=False)
