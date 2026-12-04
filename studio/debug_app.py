@@ -55,7 +55,7 @@ async function runTest(){
  const body=await response.text();
  let result;
  try{result=JSON.parse(body);}
- catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON. Check that the updated debug_app.py is running. Response: "+body.slice(0,180).replace(/\\s+/g," "));}
+ catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON. Check that the updated debug_app.py is running. Response: "+body.slice(0,180).replace(/\s+/g," "));}
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Inspect connector checkpoint";}
