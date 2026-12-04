@@ -815,7 +815,7 @@ def _latent_numeric_summary(tensor):
     }
 
 
-def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None = None, start_image_bytes: bytes | None = None, requested_frames: int | None = None, refinement_steps: int = 3):
+def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None = None, start_image_bytes: bytes | None = None, requested_frames: int | None = None, requested_fps: float | None = None, refinement_steps: int = 3):
     """In-memory LTX VAE/upscaler preview, optionally followed by isolated sampler refinement."""
     global LAST_VIDEO_OUTPUT
     started = time.perf_counter()
@@ -826,6 +826,8 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         "checkpoint": UPSCALE_CHECKPOINT.name,
         "video_vae": VIDEO_VAE_CHECKPOINT.name,
         "max_source_frames": None if refinement_prompt else 25,
+        "requested_frames": int(requested_frames) if refinement_prompt and requested_frames is not None else None,
+        "refinement_steps_requested": int(refinement_steps) if refinement_prompt else None,
         "max_input_side": 512,
         "normalization": "VAE un_normalize -> upscaler -> VAE normalize",
         "audio_mode": "packet copy; no audio re-encoding",
@@ -864,6 +866,11 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
             source_width = int(video_stream.codec_context.width)
             source_height = int(video_stream.codec_context.height)
             frame_rate = Fraction(video_stream.average_rate or Fraction(24, 1))
+            if refinement_prompt and requested_fps is not None and abs(float(frame_rate) - float(requested_fps)) > 0.05:
+                raise ValueError(
+                    f"Selected FPS ({requested_fps:g}) does not match the source video FPS ({float(frame_rate):g}). "
+                    "Set the FPS field to the source video's frame rate."
+                )
             decoded_frames = []
             requested_frames = int(requested_frames) if refinement_prompt and requested_frames is not None else 25
             for frame in input_container.decode(video_stream):
@@ -871,6 +878,11 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
                 if len(decoded_frames) >= requested_frames:
                     break
             audio_present = bool(input_container.streams.audio)
+        if refinement_prompt and requested_frames is not None and len(decoded_frames) < requested_frames:
+            raise ValueError(
+                f"The source video contains only {len(decoded_frames)} decodable frames; "
+                f"{requested_frames} are required for the selected duration."
+            )
         valid_count = 1 + ((len(decoded_frames) - 1) // 8) * 8 if decoded_frames else 0
         if valid_count < 9:
             raise ValueError("The source video must contain at least 9 decodable frames.")
@@ -1203,6 +1215,7 @@ def test_upscaler_video_refine():
         refinement_prompt=prompt,
         start_image_bytes=start_image_payload,
         requested_frames=requested_frames,
+        requested_fps=requested_fps,
         refinement_steps=refinement_steps,
     ))
 
