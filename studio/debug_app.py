@@ -65,7 +65,7 @@ async function runGgufTest(){
  button.disabled=true;button.textContent="Reading GGUF header…";report.textContent="Inspecting tensor descriptors…";
  try{const response=await fetch("/api/test/gguf-connectors",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
  const body=await response.text();let result;
- try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\s+/g," "));}
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Inspect GGUF connector weights";}
