@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LTX-2.3 Studio Beta</title>
-  <link rel="stylesheet" href="/static/style.css?v=live-eta-1"><style>#tab-i2v,#i2v-tab-panel{display:none!important}.beta-tag{font-size:11px;letter-spacing:.12em;color:#e8bd68;margin-left:8px}</style>
+  <link rel="stylesheet" href="/static/style.css?v=live-eta-1"><style>.beta-tag{font-size:11px;letter-spacing:.12em;color:#e8bd68;margin-left:8px}</style>
 </head>
 <body>
   <div class="app-shell">
@@ -108,7 +108,7 @@
             <input id="i2v-strength" type="number" min="0" max="1" step="0.05" value="1">
             <span class="field-hint">1.0 preserves the reference frame strongly.</span>
           </div>
-          <div class="field"><label for="i2v-steps">Sampling steps</label><input id="i2v-steps" type="number" min="1" max="50" step="1" value="8"><span class="field-hint">Distilled models: typically 4–8 steps. Adjustable.</span></div>
+          <div class="field"><label for="i2v-steps">Sampling steps</label><input id="i2v-steps" type="number" min="4" max="8" step="1" value="8"><span class="field-hint">Same selectable sampler steps as T2V.</span></div>
           <div class="field">
             <label for="i2v-duration">Duration (seconds)</label>
             <input id="i2v-duration" type="number" min="0.1" max="120" step="0.1" value="2">

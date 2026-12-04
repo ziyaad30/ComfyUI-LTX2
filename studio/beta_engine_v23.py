@@ -152,6 +152,74 @@ class LTX23BetaEngine:
         return vae
 
     @staticmethod
+    def _prepare_i2v_video_latent(
+        image_path: str,
+        width: int,
+        height: int,
+        latent_frames: int,
+        strength: float,
+        video_vae_path: str,
+    ):
+        import numpy as np
+        import torch
+        from PIL import Image, ImageOps
+        from standalone_runtime.model_management import intermediate_device
+        from standalone_runtime.primitives import common_upscale
+
+        upload_root = (Path(__file__).resolve().parent / "beta_uploads").resolve()
+        source_path = Path(str(image_path)).expanduser().resolve()
+        if not source_path.is_file() or source_path.parent != upload_root:
+            raise ValueError("Reference image must be uploaded through this beta app.")
+
+        strength = float(strength)
+        if not math.isfinite(strength) or not 0.0 <= strength <= 1.0:
+            raise ValueError("Image strength must be between 0 and 1.")
+
+        with Image.open(source_path) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            pixels = torch.from_numpy(
+                np.asarray(image, dtype=np.float32).copy() / 255.0
+            ).unsqueeze(0)
+
+        # Match LTXVImgToVideoConditionOnly: center-crop and bilinear resize
+        # in pixel space, then encode only the reference image.
+        pixels = common_upscale(
+            pixels.movedim(-1, 1), width, height, "bilinear", "center"
+        ).movedim(1, -1).clamp(0.0, 1.0)
+
+        video_vae = LTX23BetaEngine._load_video_vae(video_vae_path)
+        try:
+            image_latent = video_vae.encode(pixels)
+        finally:
+            video_vae.close()
+            del video_vae
+            torch.cuda.empty_cache()
+
+        expected = (1, 128, 1, height // 32, width // 32)
+        if tuple(image_latent.shape) != expected:
+            raise RuntimeError(
+                f"Reference VAE latent shape {tuple(image_latent.shape)}; expected {expected}."
+            )
+        if not bool(torch.isfinite(image_latent).all().item()):
+            raise RuntimeError("Reference VAE latent contains NaN or Inf.")
+
+        # Start from the same empty latent as T2V. Only the encoded first
+        # latent frame is injected; later temporal positions remain empty.
+        samples = torch.zeros(
+            (1, 128, latent_frames, height // 32, width // 32),
+            device=intermediate_device(),
+            dtype=image_latent.dtype,
+        )
+        samples[:, :, :image_latent.shape[2]] = image_latent.to(samples.device)
+        noise_mask = torch.ones((1, 1, latent_frames, 1, 1), dtype=torch.float32)
+        noise_mask[:, :, :image_latent.shape[2]] = 1.0 - strength
+        return {
+            "samples": samples,
+            "noise_mask": noise_mask,
+            "downscale_ratio_spacial": 32,
+        }
+
+    @staticmethod
     def _save_audio(waveform, sample_rate: int, path: Path) -> None:
         import numpy as np
         import torch
@@ -217,6 +285,9 @@ class LTX23BetaEngine:
             prompt = str(payload.get("prompt", "")).strip()
             if not prompt:
                 raise ValueError("Enter a prompt first.")
+            mode = str(payload.get("mode", "t2v")).lower()
+            if mode not in {"t2v", "i2v"}:
+                raise ValueError("Generation mode must be t2v or i2v.")
 
             steps = int(payload.get("steps", sampler_module.distilled_step_count()))
             if not 4 <= steps <= 8:
@@ -285,19 +356,25 @@ class LTX23BetaEngine:
             )
             from standalone_runtime.model_management import intermediate_device
             latent_device = intermediate_device()
-            video_latent = {
-                "samples": torch.zeros(
-                    (
-                        1,
-                        128,
-                        ((frames - 1) // 8) + 1,
-                        height // 32,
-                        width // 32,
+            latent_frames = ((frames - 1) // 8) + 1
+            if mode == "i2v":
+                self._report(progress, started, 5.5, "Encoding reference image with the video VAE")
+                video_latent = self._prepare_i2v_video_latent(
+                    image_path=str(payload.get("image_path", "")),
+                    width=width,
+                    height=height,
+                    latent_frames=latent_frames,
+                    strength=float(payload.get("strength", 1.0)),
+                    video_vae_path=str(Path(settings["video_vae_path"]).expanduser()),
+                )
+            else:
+                video_latent = {
+                    "samples": torch.zeros(
+                        (1, 128, latent_frames, height // 32, width // 32),
+                        device=latent_device,
                     ),
-                    device=latent_device,
-                ),
-                "downscale_ratio_spacial": 32,
-            }
+                    "downscale_ratio_spacial": 32,
+                }
             audio_length = audio_vae.first_stage_model.num_of_latents_from_frames(
                 frames,
                 frame_rate,

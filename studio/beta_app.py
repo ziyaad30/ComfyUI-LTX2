@@ -257,9 +257,21 @@ def api_generate():
 
     payload = request.get_json(silent=True) or {}
     mode = str(payload.get("mode", "t2v")).lower()
-    if mode != "t2v":
-        return jsonify({"error": "The isolated LTX-2.3 beta currently supports text-to-video only."}), 400
-    payload["mode"] = "t2v"
+    if mode not in {"t2v", "i2v"}:
+        return jsonify({"error": "Generation mode must be t2v or i2v."}), 400
+    payload["mode"] = mode
+    if mode == "i2v":
+        image_path = Path(str(payload.get("image_path", "")).strip()).expanduser().resolve()
+        if not image_path.is_file() or image_path.parent != UPLOAD_DIR.resolve():
+            return jsonify({"error": "Upload a reference image before starting I2V."}), 400
+        try:
+            strength = float(payload.get("strength", 1.0))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Image strength must be between 0 and 1."}), 400
+        if not 0.0 <= strength <= 1.0:
+            return jsonify({"error": "Image strength must be between 0 and 1."}), 400
+        payload["image_path"] = str(image_path)
+        payload["strength"] = strength
     prompt = str(payload.get("prompt", "")).strip()
     if not prompt:
         return jsonify({"error": "Enter a prompt first."}), 400
