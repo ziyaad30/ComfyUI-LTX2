@@ -61,6 +61,15 @@ These diagnostics passed with actual model components, but tiny synthetic latent
 
 The synthetic end-to-end decode used a 64×64 single video frame and a short audio latent. These diagnostics do **not** prove normal-resolution quality, prompt adherence, temporal coherence, or AV sync.
 
+## Dedicated I2V engine split
+
+- Added `studio/beta_i2v_engine_v23.py` with `LTX23BetaI2VEngine`, separate from the user-confirmed T2V engine.
+- `studio/beta_app.py` now routes T2V jobs to `LTX23BetaEngine` and I2V jobs to `LTX23BetaI2VEngine`.
+- The shared engine exposes an engine-specific `causal_temporal_positioning` setting. T2V remains `False`; the dedicated I2V engine sets it to `True`.
+- This enables the official causal first-frame RoPE coordinate correction: the causal VAE's first latent frame represents one pixel-time frame, while later latent positions use the normal temporal stride. The official LTX core describes this as compensating for the first frame's unit temporal scale (see Lightricks/LTX-2 `patchifiers.py`, `get_pixel_coords(..., causal_fix=True)`).
+- The I2V noise-mask path and X0/Euler math are unchanged by this split. The T2V engine and its setting are not changed.
+- This is a source-level correction, not an end-to-end I2V quality pass. User must run a real I2V generation to validate output.
+
 ## I2V status — not yet validated
 
 I2V is still under investigation. Do not describe it as working until the user completes a real image-to-video generation and confirms the result.
