@@ -1041,6 +1041,15 @@ def _run_spatial_video_preview(video_bytes: bytes, refinement_prompt: str | None
         except Exception:
             pass
     report["total_seconds"] = round(time.perf_counter() - started, 3)
+    if report["result"] == "PASS":
+        _set_video_progress("Complete", 100, "Preview is ready.", status="complete", eta_seconds=0)
+    else:
+        _set_video_progress(
+            "Failed",
+            _read_video_progress().get("percent", 0),
+            report.get("error", "The video test failed."),
+            status="failed",
+        )
     return report
 
 
