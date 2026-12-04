@@ -101,6 +101,10 @@ class LTX23BetaEngine:
     def status_message(self) -> str:
         return self._message
 
+    def conditioning_cache_status(self) -> dict[str, Any]:
+        cache_module = self._core("studio.gemma_cache_runtime.prompt_cache")
+        return cache_module.cache_status()
+
     @staticmethod
     def _check_cancelled(cancel_event, cancelled_error) -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -333,16 +337,35 @@ class LTX23BetaEngine:
             )
 
             self._check_cancelled(cancel_event, cancelled_error)
-            self._report(progress, started, 2, "Capturing Gemma 49-layer V2 features")
-            self._report(progress, started, 3, "LTX-2.3 V2 conditioning · CUDA projection and connector blocks; weights CPU-staged/block-swapped")
-            positive = conditioning_module.encode_prompt_v23(
+            prompt_cache = self._core("studio.gemma_cache_runtime.prompt_cache")
+            gemma_path = str(Path(settings["gemma_model_path"]).expanduser())
+            projection_path = str(Path(settings["connector_path"]).expanduser())
+            gguf_path = str(Path(settings["gguf_path"]).expanduser())
+
+            def encode_prompt():
+                self._report(progress, started, 2, "Encoding prompt with Gemma 49-layer V2 features")
+                self._report(progress, started, 3, "LTX-2.3 V2 conditioning · CUDA projection and connector blocks; weights CPU-staged/block-swapped")
+                return conditioning_module.encode_prompt_v23(
+                    prompt=prompt,
+                    gemma_path=gemma_path,
+                    projection_path=projection_path,
+                    gguf_path=gguf_path,
+                    gpu_layers=15,
+                    gguf_reader=gguf_handle.reader,
+                )
+
+            positive, conditioning_cache_hit = prompt_cache.get_or_encode(
                 prompt=prompt,
-                gemma_path=str(Path(settings["gemma_model_path"]).expanduser()),
-                projection_path=str(Path(settings["connector_path"]).expanduser()),
-                gguf_path=str(Path(settings["gguf_path"]).expanduser()),
+                gemma_path=gemma_path,
+                projection_path=projection_path,
+                gguf_path=gguf_path,
                 gpu_layers=15,
-                gguf_reader=gguf_handle.reader,
+                encoder=encode_prompt,
             )
+            if conditioning_cache_hit:
+                self._report(progress, started, 3, "Reusing cached prompt conditioning · Gemma and connectors skipped")
+            else:
+                self._report(progress, started, 3.5, "Prompt conditioning complete · cached in RAM for reuse")
             from standalone_runtime.model_management import collect_runtime_garbage
             collect_runtime_garbage()
 
