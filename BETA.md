@@ -2,6 +2,21 @@
 
 This document records only the current implementation and behavior that have been confirmed to work. It is the handoff reference for future Beta development.
 
+> # IMPORTANT — Mandatory model-loading order for refinement/upscaler work
+>
+> This is an explicit user requirement. **Do not change the order or load these heavyweight stages concurrently.**
+>
+> 1. **Gemma first:** load Gemma, encode the prompt, complete conditioning/projection work, then release Gemma and its model resources. Keep only the resulting conditioning tensors (move them to CPU while the VAE stage runs).
+> 2. **VAE second:** load the video VAE, encode the pre-generated video, perform the spatial latent upscaler operation, then release the VAE and its GPU resources. Load/use the audio VAE only for the required audio-latent preparation, without keeping the video VAE resident.
+> 3. **Sampler third and last:** only after Gemma and VAE processing/resources have been released, load the distilled GGUF/runtime and run sampler refinement. Move the saved conditioning to CUDA when needed by the sampler.
+> 4. **Final decode:** after sampling is complete and the sampler resources have been released, reload the video VAE to decode the refined latent and write the output video.
+>
+> **Resource rule:** do not keep Gemma, video VAE, and sampler resident together. Avoid overlapping heavyweight model loads that cause Windows RAM pressure and SSD paging/thrashing. Do not assume that memory-mapping alone makes concurrent residency acceptable.
+>
+> **Architecture rule:** use the existing standalone debug_app.py loading/runtime pattern and the repository's standalone Beta runtime components. Do not route this work through ComfyUI, import ComfyUI node registration/root __init__.py, or introduce a parallel ad-hoc model loader. Keep the working Beta T2V/I2V generation paths unchanged.
+>
+> This sequence is mandatory for any future refinement implementation or Beta refinement tab unless the user explicitly changes the requirement.
+>
 ## Confirmed working generation
 
 ### Text-to-video (T2V)
