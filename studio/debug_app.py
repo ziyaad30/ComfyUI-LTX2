@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
 import io
 import json
 import struct
@@ -559,10 +560,17 @@ def _configure_refinement_imports():
     if repo_parent not in sys.path:
         sys.path.insert(0, repo_parent)
     package_name = repo_root.name
-    package_init = repo_root / "__init__.py"
-    if not package_init.is_file():
-        raise ModuleNotFoundError(f"Repository package initializer not found: {package_init}")
-    importlib.import_module(package_name)
+    package_module = sys.modules.get(package_name)
+    if package_module is None:
+        # Treat the repository as a package namespace for its standalone modules.
+        # Do not execute the root __init__.py: it imports ComfyUI node registrations
+        # and therefore requires folder_paths, which is absent in this standalone app.
+        package_spec = importlib.machinery.ModuleSpec(
+            package_name, loader=None, is_package=True
+        )
+        package_spec.submodule_search_locations = [str(repo_root)]
+        package_module = importlib.util.module_from_spec(package_spec)
+        sys.modules[package_name] = package_module
     return package_name
 
 
