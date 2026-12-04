@@ -115,7 +115,7 @@ function updateETA(progress) {
     byId("metric-eta").textContent = Number.isFinite(estimate)
       ? (estimate <= 0 ? "Finalizing…" : formatETA(estimate))
       : "Calculating…";
-  } else if (etaSamplingStartedAt) {
+  } else if (etaSamplingStartedAt || Number(progress.percent) >= 84) {
     byId("metric-eta").textContent = "Finalizing…";
   } else {
     byId("metric-eta").textContent = "Preparing…";
