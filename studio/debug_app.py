@@ -485,12 +485,29 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
         register_ok = register_actual == register_expected
         compatible = all_block_ok and register_ok
 
+        connector_tensors = [
+            tensor for name, tensor in tensor_map.items()
+            if name.startswith(prefix + ".")
+        ]
+        storage_types = Counter(
+            getattr(tensor.tensor_type, "name", str(tensor.tensor_type))
+            for tensor in connector_tensors
+        )
+        storage_bytes = sum(
+            int(getattr(getattr(tensor, "data", None), "nbytes", 0))
+            for tensor in connector_tensors
+        )
         results[modality] = {
             "target": {"layers": 8, "heads": cfg["heads"], "head_dim": cfg["head_dim"], "width": cfg["width"]},
             "blocks_checked": 8,
             "blocks_ok": blocks_ok,
             "block_schema_ok": all_block_ok,
             "register_shape_ok": register_ok,
+            "storage": {
+                "tensor_count": len(connector_tensors),
+                "quantization_types": dict(sorted(storage_types.items())),
+                "mmap_bytes": storage_bytes,
+            },
             **({"mismatch_examples": block_reports} if block_reports else {}),
             "compatible": compatible,
         }
