@@ -113,3 +113,16 @@ These are the source revisions inspected when this handoff was written:
 | `beta_sampler_v23.py` | `28910300e6918d36622685486ea3f2332701682e` |
 
 These hashes identify the inspected files, not a claim that every possible resolution, duration, prompt, or step count has been tested.
+
+
+## Isolated Gemma conditioning cache test
+
+- Experimental branch: `experiment/gemma-conditioning-cache`.
+- The copied app uses a bounded, process-local cache of completed LTX-2.3 AV prompt conditioning.
+- Cache identity includes the exact prompt, Gemma GGUF, aggregate-projection checkpoint, LTX-2.3 GGUF (resolved path, file size, and modification timestamp), and Gemma GPU-layer setting.
+- A cache hit reuses the completed video/audio connector output. It skips Gemma feature capture, aggregate projection, and both connector passes.
+- Cached tensors are retained in CPU RAM and transferred to CUDA when reused. The cache is limited to four entries and 256 MiB; least-recently-used entries are evicted.
+- T2V and I2V share the same cache because prompt conditioning is independent of generation mode, image, seed, dimensions, and sampling steps.
+- Cache contents are never written to disk. Restarting `gemma_cache_app.py` clears the cache; the first use of a prompt after restart recomputes conditioning.
+- `/api/status` reports entry count, RAM use, hits, misses, and the restart behavior. Generation progress explicitly reports when cached conditioning is reused.
+- This cache is isolated to the copied app/runtime. It does not modify the working Beta app or production files.
