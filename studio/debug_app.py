@@ -58,6 +58,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="realPipelineRun" onclick="runBetaRealConditioningPipelineTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 conditioning</button>
 <button id="realRegisterRun" onclick="runBetaRealConditioningRegistersTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 + registers (1024 tokens)</button>
 <button id="cudaConditioningRun" onclick="runBetaCudaConditioningTest()" style="margin:8px 0 0 8px">Test production CUDA conditioning path</button>
+<button id="samplerRun" onclick="runBetaSamplerSmokeTest()" style="margin:8px 0 0 8px">Run actual 48-block CUDA sampler test</button>
 </section>
 <section class="panel"><strong>Beta VAE architecture compatibility</strong>
 <label for="betaVideoVae">LTX-2.3 video VAE checkpoint</label>
@@ -195,6 +196,18 @@ async function runBetaRealConditioningRegistersTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test real Gemma → V2 + registers (1024 tokens)";}
+}
+async function runBetaSamplerSmokeTest(){
+ const button=document.getElementById("samplerRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running 48-block CUDA sampler…";
+ report.textContent="Capturing the supplied prompt, then executing all 48 actual transformer blocks once with tiny in-memory AV latents. No VAE and no output files.";
+ try{
+  const response=await fetch("/api/test/beta-cuda-sampler-smoke",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value,prompt:"A red boat crossing a calm lake."})});
+  const body=await response.text();let result;
+  try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
+ }catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Run actual 48-block CUDA sampler test";}
 }
 async function runBetaCudaConditioningTest(){
  const button=document.getElementById("cudaConditioningRun"),report=document.getElementById("report");
