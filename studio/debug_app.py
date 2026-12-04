@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template_string, request
 
 DEFAULT_CONNECTOR = r"C:/Users/User/PycharmProjects/pythonProject/models/clip/ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
-DEFAULT_GGUF = r"C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-Q3_K_S.gguf"
+DEFAULT_GGUF = r"C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-1.1-Q3_K_S.gguf"
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="[LTX23-PROJECTION-SCHEMA] %(levelname)s: %(message)s")
 log = logging.getLogger("LTX23ProjectionSchema")
@@ -37,7 +37,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <section class="panel">
 <strong>GGUF connector-weight header test</strong>
 <label for="gguf">LTX-2.3 distilled GGUF</label>
-<input id="gguf" value="C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-Q3_K_S.gguf">
+<input id="gguf" value="C:/Users/User/PycharmProjects/pythonProject/models/diffusion_models/ltx-2.3-22b-distilled-1.1-Q3_K_S.gguf">
 <p class="note">Reads tensor names and shapes only. No tensor payloads, CUDA, or disk writes.</p>
 <button id="ggufRun" onclick="runGgufTest()">Inspect GGUF connector weights</button>
 <button id="schemaRun" onclick="runConnectorSchemaTest()" style="margin-left:8px">Validate full connector schema</button>
