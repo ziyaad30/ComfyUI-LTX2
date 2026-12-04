@@ -181,6 +181,14 @@ async function loadStatus() {
   pill.textContent = data.engine_ready ? "Engine ready" : "UI ready · engine pending";
   pill.className = `status-pill ${data.engine_ready ? "status-ready" : "status-idle"}`;
   byId("engine-message").textContent = data.engine_message;
+  const cache = data.conditioning_cache || {};
+  const cacheLabel = cache.entries
+    ? cache.entries + " entries · " + cache.memory_mb + " MB · " + cache.hits + " hits"
+    : "Empty";
+  byId("prompt-cache-usage").textContent = cacheLabel;
+  byId("prompt-cache-usage").title =
+    (cache.misses || 0) + " misses · max " + (cache.max_entries || 4) + " entries / " +
+    (cache.max_memory_mb || 256) + " MB · " + (cache.storage || "RAM only");
   window.engineReady = Boolean(data.engine_ready);
   window.activeJobBusy = Boolean(data.active_job);
   byId("generate").disabled = !window.engineReady || window.activeJobBusy;
@@ -311,6 +319,7 @@ async function startGeneration(mode = "t2v") {
       addLog("Generation completed.", "success");
       events.close();
       setJobControls(false);
+      loadStatus().catch(() => {});
       
     } else if (event.type === "cancelled") {
       byId("job-state").textContent = "CANCELLED";
