@@ -112,7 +112,7 @@ button:disabled{opacity:.55;cursor:wait}
 </section>
 <section class="panel" id="video-preview">
 <strong>Test 3 · Pre-generated video 2× preview</strong>
-<p class="note">Processes the first up to 25 frames (at least 9), center-fits to a maximum 512-pixel input side, runs VAE encode → per-channel un-normalize → 2× latent upscale → normalize → VAE decode. Audio packets are copied without re-encoding when present. All processing stays in memory.</p>
+<p class="note">Processes the first up to 25 frames (at least 9), preserves the source dimensions (edge-padding only for VAE alignment, then crops to exact 2× output), runs VAE encode → per-channel un-normalize → 2× latent upscale → normalize → VAE decode. Audio packets are copied without re-encoding when present. All processing stays in memory.</p>
 <input id="source-video" type="file" accept="video/*">
 <button id="video-run" type="button" onclick="runVideoPreview()">Run 2× video preview (upscale only)</button>
 <div style="margin-top:12px">
