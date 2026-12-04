@@ -1132,17 +1132,14 @@ def sample_block_swap(
             vp=SymmetricPatchifier(1,start_end=True); ap=AudioPatchifier(1,start_end=True)
             vv=vp.unpatchify(latents=vtok,output_height=vs.shape[3],output_width=vs.shape[4],output_num_frames=vs.shape[2],out_channels=128)
             av=ap.unpatchify(atok,channels=8,freq=16)
-            if tuple(vv.shape)!=tuple(vs.shape) or tuple(av.shape)!=tuple(as_.shape): raise RuntimeError(f"Denoised X0 latent shape mismatch: {tuple(vv.shape)} / {tuple(av.shape)}")
+            if tuple(vv.shape)!=tuple(vs.shape) or tuple(av.shape)!=tuple(as_.shape): raise RuntimeError(f"Velocity latent shape mismatch: {tuple(vv.shape)} / {tuple(av.shape)}")
             next_v=[];next_a=[]
-            # LTX-2.3 is an X0-prediction model: the final proj_out tensors
-            # are denoised latent predictions, not epsilon/velocity. This must
-            # match ltx_core's X0Model + EulerDiffusionStep contract.
-            video_x0 = vv.float()
+            video_x0 = (model_vs.float() - vv.float() * float(sigma)).to(vs.dtype).float()
             if video_mask is not None:
                 video_x0 = video_x0 * video_mask + image_latent.float() * (1.0 - video_mask)
             video_deriv = (vs.float() - video_x0) / float(sigma)
             next_v = (vs.float() + video_deriv * (float(sigma_next) - float(sigma))).to(vs.dtype)
-            audio_x0 = av.float()
+            audio_x0 = (as_.float() - av.float() * float(sigma)).to(as_.dtype).float()
             audio_deriv = (as_.float() - audio_x0) / float(sigma)
             next_a = (as_.float() + audio_deriv * (float(sigma_next) - float(sigma))).to(as_.dtype)
             if not torch.isfinite(next_v).all() or not torch.isfinite(next_a).all():
