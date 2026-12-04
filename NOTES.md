@@ -16,6 +16,7 @@ These notes are persistent operating instructions for every future ChatGPT sessi
 ## Git workflow — mandatory
 
 - **Push every completed change to the active GitHub working branch. Do not wait for the user to confirm.**
+- **AI assistant responsibility:** the AI assistant must implement, commit, push, and verify every requested completed fix/change automatically. Never pause for confirmation or ask the user whether to push.
 - Do not stop after proposing a change, showing a diff, or giving instructions. Implement it, commit/push it, and verify the pushed file/commit in GitHub.
 - Never ask "Should I push?" or wait for permission to push routine requested project changes.
 - Before editing, fetch the current branch file and use its current blob SHA. Preserve unrelated user changes.
