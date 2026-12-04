@@ -290,9 +290,9 @@ class LTX23BetaEngine:
                 raise ValueError("Generation mode must be t2v or i2v.")
 
             steps = int(payload.get("steps", sampler_module.distilled_step_count()))
-            if steps != 8:
+            if not 4 <= steps <= 8:
                 raise ValueError(
-                    "The LTX-2.3 Distilled sampler requires exactly 8 steps. "
+                    "The LTX-2.3 Distilled sampler supports 4–8 steps. "
                     "Dev GGUF requires its separate 20+ step schedule."
                 )
             frame_rate = float(payload.get("frame_rate", 24.0))
