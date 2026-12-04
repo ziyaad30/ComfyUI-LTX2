@@ -182,8 +182,11 @@ class StandaloneEmbeddings1DConnector(nn.Module):
                     valid_mask = valid_mask.bool()
                 elif valid_mask.numel() and valid_mask.min().item() < 0:
                     valid_mask = valid_mask >= -9000.0
-                else:
+                elif valid_mask.numel() and valid_mask.max().item() > 0:
                     valid_mask = valid_mask > 0
+                else:
+                    # An all-zero additive attention mask means every token is valid.
+                    valid_mask = torch.ones_like(valid_mask, dtype=torch.bool)
 
             register_repeats = math.ceil(
                 target_tokens / self.num_learnable_registers
