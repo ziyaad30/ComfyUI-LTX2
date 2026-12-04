@@ -196,10 +196,10 @@ def _inspect_gguf_connector_schema(path: Path) -> dict:
         "attn1.to_q.weight": lambda w: [w, w],
         "attn1.to_v.bias": lambda w: [w],
         "attn1.to_v.weight": lambda w: [w, w],
-        "net.0.proj.bias": lambda w: [w * 4],
-        "net.0.proj.weight": lambda w: [w, w * 4],
-        "net.2.bias": lambda w: [w],
-        "net.2.weight": lambda w: [w * 4, w],
+        "ff.net.0.proj.bias": lambda w: [w * 4],
+        "ff.net.0.proj.weight": lambda w: [w, w * 4],
+        "ff.net.2.bias": lambda w: [w],
+        "ff.net.2.weight": lambda w: [w * 4, w],
     }
     prefixes = {
         "video": ("video_embeddings_connector", 4096),
