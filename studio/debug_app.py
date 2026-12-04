@@ -57,6 +57,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="pipelineRun" onclick="runBetaConditioningPipelineTest()" style="margin:8px 0 0 8px">Test beta conditioning pipeline</button>
 <button id="realPipelineRun" onclick="runBetaRealConditioningPipelineTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 conditioning</button>
 <button id="realRegisterRun" onclick="runBetaRealConditioningRegistersTest()" style="margin:8px 0 0 8px">Test real Gemma → V2 + registers (1024 tokens)</button>
+<button id="cudaConditioningRun" onclick="runBetaCudaConditioningTest()" style="margin:8px 0 0 8px">Test production CUDA conditioning path</button>
 </section>
 <section class="panel"><strong>Beta VAE architecture compatibility</strong>
 <label for="betaVideoVae">LTX-2.3 video VAE checkpoint</label>
@@ -194,6 +195,18 @@ async function runBetaRealConditioningRegistersTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test real Gemma → V2 + registers (1024 tokens)";}
+}
+async function runBetaCudaConditioningTest(){
+ const button=document.getElementById("cudaConditioningRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Running production CUDA conditioning…";
+ report.textContent="Capturing actual Gemma features, then running chunked CUDA projections and block-swapped CUDA connectors…";
+ try{
+  const response=await fetch("/api/test/beta-cuda-conditioning",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gemma_path:document.getElementById("gemma").value,connector_path:document.getElementById("connector").value,gguf_path:document.getElementById("gguf").value})});
+  const body=await response.text();let result;
+  try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\s+/g," "));}
+  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;
+ }catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test production CUDA conditioning path";}
 }
 async function runBetaRealConditioningPipelineTest(){
  const button=document.getElementById("realPipelineRun"),report=document.getElementById("report");
@@ -2494,6 +2507,112 @@ def beta_vae_roundtrip_test():
             "production_files_modified": False,
         }), 500
 
+
+
+
+@app.post("/api/test/beta-cuda-conditioning")
+def beta_cuda_conditioning_test():
+    started = time.perf_counter()
+    conditioning = None
+    gc_module = None
+    try:
+        import gc
+        import importlib.util
+        import torch
+        gc_module = gc
+
+        payload = request.get_json(silent=True) or {}
+        gemma_path = Path(str(payload.get("gemma_path", DEFAULT_GEMMA)).strip()).expanduser()
+        projection_path = Path(str(payload.get("connector_path", DEFAULT_CONNECTOR)).strip()).expanduser()
+        gguf_path = Path(str(payload.get("gguf_path", DEFAULT_GGUF)).strip()).expanduser()
+        for label, model_path in (
+            ("Gemma GGUF", gemma_path),
+            ("V2 projection checkpoint", projection_path),
+            ("LTX-2.3 GGUF", gguf_path),
+        ):
+            if not model_path.is_file():
+                raise FileNotFoundError(f"{label} not found: {model_path}")
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is required; CPU fallback is disabled.")
+
+        runtime_path = Path(__file__).parent / "beta_runtime" / "conditioning_v23.py"
+        spec = importlib.util.spec_from_file_location("ltx23_beta_cuda_conditioning_test", runtime_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("Could not load the isolated LTX-2.3 conditioning runtime")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        conditioning = module.encode_prompt_v23(
+            prompt="A red boat crossing a calm lake.",
+            gemma_path=str(gemma_path),
+            projection_path=str(projection_path),
+            gguf_path=str(gguf_path),
+            gpu_layers=15,
+        )
+        torch.cuda.synchronize()
+
+        if not isinstance(conditioning, list) or len(conditioning) != 1:
+            raise RuntimeError("Conditioning did not return the expected single sampler entry")
+        context, metadata = conditioning[0]
+        mask = metadata.get("attention_mask") if isinstance(metadata, dict) else None
+        expected_shape = (1, 1024, 6144)
+        if tuple(context.shape) != expected_shape:
+            raise RuntimeError(f"AV context shape {tuple(context.shape)}; expected {expected_shape}")
+        if context.device.type != "cuda" or not bool(torch.isfinite(context).all().item()):
+            raise RuntimeError("Combined AV context is not finite CUDA data")
+        if mask is None or tuple(mask.shape) != (1, 1024) or mask.dtype != torch.bool:
+            raise RuntimeError("Sampler attention mask shape or dtype is invalid")
+        if mask.device != context.device or not bool(mask.all().item()):
+            raise RuntimeError("Sampler attention mask is not all-valid CUDA data")
+
+        report = {
+            "conditioning_output_shape": list(context.shape),
+            "attention_mask_shape": list(mask.shape),
+            "attention_mask_dtype": str(mask.dtype),
+            "context_dtype": str(context.dtype),
+            "context_device": str(context.device),
+            "context_finite": True,
+            "attention_mask_valid": True,
+            "aggregate_projection_execution": "CUDA chunked FP32",
+            "connector_execution": "CUDA block-swapped; actual 8-block video and audio connectors",
+            "register_expansion": "128 actual GGUF registers per modality; 1024 tokens",
+            "peak_cuda_allocated_mb": round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1),
+            "memory_mode": "Actual Gemma GGUF capture; actual V2 safetensors projections on CUDA; actual GGUF connectors and registers block-swapped to CUDA; no CPU inference fallback",
+            "scope": "Runs the exact encode_prompt_v23 conditioning function and validates the combined CUDA AV context and attention mask handed to the sampler. No transformer sampling, VAE decode, or disk writes.",
+        }
+        del context, mask, metadata
+        return jsonify({
+            "test_id": "LTX23-BETA-CUDA-CONDITIONING-HANDOFF-001",
+            "result": "PASS",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta CUDA conditioning handoff failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-CUDA-CONDITIONING-HANDOFF-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+    finally:
+        if conditioning is not None:
+            del conditioning
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        if gc_module is not None:
+            gc_module.collect()
 
 
 if __name__ == "__main__":
