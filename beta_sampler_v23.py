@@ -130,9 +130,9 @@ class GGUFBlockWeights:
         self.block_tensor_count = sum(
             name.startswith(self.prefix) for name in self.entries
         )
-        if self.block_tensor_count != 84:
+        if self.block_tensor_count != 86:
             raise ValueError(
-                f"Block {self.block_index}: expected the LTX-2.3 gated-attention schema of 84 tensors, "
+                f"Block {self.block_index}: expected the LTX-2.3 cross-attention-AdaLN gated schema of 86 tensors, "
                 f"found {self.block_tensor_count}"
             )
         attention = (
@@ -147,10 +147,12 @@ class GGUFBlockWeights:
             self._validate_attention(*spec)
         self.video_ff_hidden = self._validate_ff("ff", VIDEO_DIM)
         self.audio_ff_hidden = self._validate_ff("audio_ff", AUDIO_DIM)
-        self._validate_table("scale_shift_table", 6, VIDEO_DIM)
-        self._validate_table("audio_scale_shift_table", 6, AUDIO_DIM)
+        self._validate_table("scale_shift_table", 9, VIDEO_DIM)
+        self._validate_table("audio_scale_shift_table", 9, AUDIO_DIM)
         self._validate_table("scale_shift_table_a2v_ca_video", 5, VIDEO_DIM)
         self._validate_table("scale_shift_table_a2v_ca_audio", 5, AUDIO_DIM)
+        self._validate_table("prompt_scale_shift_table", 2, VIDEO_DIM)
+        self._validate_table("audio_prompt_scale_shift_table", 2, AUDIO_DIM)
 
     def linear(self, suffix, x, in_features, out_features):
         name, bias_name, kind = self._validate_linear(suffix, in_features, out_features)
@@ -288,15 +290,17 @@ class GGUFBlockWeights:
                 video_ffn_reference_capture=None):
         batch, video_tokens, _ = video.shape
         audio_tokens = audio.shape[1]
-        v_table = self.table("scale_shift_table", 6, VIDEO_DIM)
-        a_table = self.table("audio_scale_shift_table", 6, AUDIO_DIM)
+        v_table = self.table("scale_shift_table", 9, VIDEO_DIM)
+        a_table = self.table("audio_scale_shift_table", 9, AUDIO_DIM)
+        v_prompt_table = self.table("prompt_scale_shift_table", 2, VIDEO_DIM)
+        a_prompt_table = self.table("audio_prompt_scale_shift_table", 2, AUDIO_DIM)
         a2v_audio_table = self.table("scale_shift_table_a2v_ca_audio", 5, AUDIO_DIM)
         a2v_video_table = self.table("scale_shift_table_a2v_ca_video", 5, VIDEO_DIM)
 
         # B5.0 keeps zero modulation; B5.1 supplies checkpoint AdaLN outputs.
         if modulation is None:
-            v_ts = torch.zeros((batch, video_tokens, 6, VIDEO_DIM), device="cuda", dtype=torch.float32)
-            a_ts = torch.zeros((batch, audio_tokens, 6, AUDIO_DIM), device="cuda", dtype=torch.float32)
+            v_ts = torch.zeros((batch, video_tokens, 9, VIDEO_DIM), device="cuda", dtype=torch.float32)
+            a_ts = torch.zeros((batch, audio_tokens, 9, AUDIO_DIM), device="cuda", dtype=torch.float32)
             v_cross_ss_ts = torch.zeros((batch, video_tokens, 4, VIDEO_DIM), device="cuda", dtype=torch.float32)
             a_cross_ss_ts = torch.zeros((batch, audio_tokens, 4, AUDIO_DIM), device="cuda", dtype=torch.float32)
             v_cross_gate_ts = torch.zeros((batch, video_tokens, 1, VIDEO_DIM), device="cuda", dtype=torch.float32)
@@ -313,8 +317,8 @@ class GGUFBlockWeights:
             a_cross_ss_ts = modulation["audio_cross_scale_shift"]
             v_cross_gate_ts, a_cross_gate_ts = modulation["video_cross_gate"], modulation["audio_cross_gate"]
             required = (
-                (v_ts, (batch, video_tokens, 6, VIDEO_DIM)),
-                (a_ts, (batch, audio_tokens, 6, AUDIO_DIM)),
+                (v_ts, (batch, video_tokens, 9, VIDEO_DIM)),
+                (a_ts, (batch, audio_tokens, 9, AUDIO_DIM)),
                 (v_cross_ss_ts, (batch, video_tokens, 4, VIDEO_DIM)),
                 (a_cross_ss_ts, (batch, audio_tokens, 4, AUDIO_DIM)),
                 (v_cross_gate_ts, (batch, video_tokens, 1, VIDEO_DIM)),
@@ -340,12 +344,17 @@ class GGUFBlockWeights:
         )
         video = video + v_attn * v_gate
         v_text_input = video * torch.rsqrt(video.square().mean(dim=-1, keepdim=True) + ACTIVATION_NORM_EPS)
+        v_q_shift, v_q_scale, v_q_gate = self.ada(v_table, v_ts, 6, 9)
+        v_text_input = v_text_input * (1.0 + v_q_scale) + v_q_shift
+        v_kv_shift, v_kv_scale = v_prompt_table.unbind(dim=0)
+        v_text_context = video_context * (1.0 + v_kv_scale.view(1, 1, -1)) + v_kv_shift.view(1, 1, -1)
         v_text = self.attention(
-            "attn2", v_text_input, video_context, VIDEO_DIM, VIDEO_DIM,
+            "attn2", v_text_input, v_text_context, VIDEO_DIM, VIDEO_DIM,
             HEADS, VIDEO_HEAD_DIM, mask=attention_mask,
         )
-        video = video + v_text
+        video = video + v_text * v_q_gate
         del v_shift, v_scale, v_gate, v_input, v_attn, v_text_input, v_text
+        del v_q_shift, v_q_scale, v_q_gate, v_kv_shift, v_kv_scale, v_text_context
 
         # Audio self-attention and text cross-attention.
         a_shift, a_scale = self.ada(a_table, a_ts, 0, 2)
@@ -360,14 +369,19 @@ class GGUFBlockWeights:
         if stage_trace is not None:
             stage_trace["audio_self"] = audio.float().square().mean().sqrt().item()
         a_text_input = audio * torch.rsqrt(audio.square().mean(dim=-1, keepdim=True) + ACTIVATION_NORM_EPS)
+        a_q_shift, a_q_scale, a_q_gate = self.ada(a_table, a_ts, 6, 9)
+        a_text_input = a_text_input * (1.0 + a_q_scale) + a_q_shift
+        a_kv_shift, a_kv_scale = a_prompt_table.unbind(dim=0)
+        a_text_context = audio_context * (1.0 + a_kv_scale.view(1, 1, -1)) + a_kv_shift.view(1, 1, -1)
         a_text = self.attention(
-            "audio_attn2", a_text_input, audio_context, AUDIO_DIM, AUDIO_DIM,
+            "audio_attn2", a_text_input, a_text_context, AUDIO_DIM, AUDIO_DIM,
             HEADS, AUDIO_HEAD_DIM, mask=attention_mask,
         )
-        audio = audio + a_text
+        audio = audio + a_text * a_q_gate
         if stage_trace is not None:
             stage_trace["audio_text"] = audio.float().square().mean().sqrt().item()
         del a_shift, a_scale, a_gate, a_input, a_attn, a_text_input, a_text
+        del a_q_shift, a_q_scale, a_q_gate, a_kv_shift, a_kv_scale, a_text_context
 
         # Bidirectional AV exchange uses snapshots taken before either direction.
         video_pre_av = video
@@ -460,7 +474,7 @@ class GGUFBlockWeights:
         if stage_trace is not None:
             stage_trace["audio_ffn"] = audio.float().square().mean().sqrt().item()
 
-        del v_table, a_table, a2v_audio_table, a2v_video_table
+        del v_table, a_table, v_prompt_table, a_prompt_table, a2v_audio_table, a2v_video_table
         del v_ts, a_ts, v_cross_ss_ts, a_cross_ss_ts, v_cross_gate_ts, a_cross_gate_ts
         del v_shift, v_scale, v_ff_input, v_ff, v_ff_gate
         del a_shift, a_scale, a_ff_input, a_ff, a_ff_gate
@@ -527,8 +541,8 @@ def _make_modulation(w, b, nv, na, t, video_timestep_values=None):
     video_gate_t = ta
     audio_gate_t = tv.max(dim=1, keepdim=True).values
     m = {
-        "video_timestep": _adaln(w, "adaln_single", tv, VIDEO_DIM, 6),
-        "audio_timestep": _adaln(w, "audio_adaln_single", ta, AUDIO_DIM, 6),
+        "video_timestep": _adaln(w, "adaln_single", tv, VIDEO_DIM, 9),
+        "audio_timestep": _adaln(w, "audio_adaln_single", ta, AUDIO_DIM, 9),
         "video_cross_scale_shift": _adaln(w, "av_ca_video_scale_shift_adaln_single", tv, VIDEO_DIM, 4),
         "audio_cross_scale_shift": _adaln(w, "av_ca_audio_scale_shift_adaln_single", ta, AUDIO_DIM, 4),
         "video_cross_gate": _adaln(w, "av_ca_a2v_gate_adaln_single", video_gate_t, VIDEO_DIM, 1, 1.0),
@@ -672,6 +686,8 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
             "audio_scale_shift_table",
             "scale_shift_table_a2v_ca_video",
             "scale_shift_table_a2v_ca_audio",
+            "prompt_scale_shift_table",
+            "audio_prompt_scale_shift_table",
         }
         for name in self.entries:
             if not name.startswith(self.prefix) or not name.endswith(".weight"):
@@ -736,18 +752,18 @@ class BlockSwapGGUFBlockWeights(GGUFBlockWeights):
             self._staged_tables[name] = staged
             self._staged_bytes += nbytes
 
-        expected_linears = 28
+        expected_linears = 34
         if len(self._staged_linears) != expected_linears:
             self.release()
             raise RuntimeError(
                 f"Block {self.block_index}: staged {len(self._staged_linears)} linear weights; "
                 f"expected {expected_linears}"
             )
-        if len(self._staged_vectors) != 12 or len(self._staged_tables) != 4:
+        if len(self._staged_vectors) != 12 or len(self._staged_tables) != 6:
             self.release()
             raise RuntimeError(
                 f"Block {self.block_index}: staged {len(self._staged_vectors)} vectors/"
-                f"{len(self._staged_tables)} tables; expected 12/4"
+                f"{len(self._staged_tables)} tables; expected 12/6"
             )
 
     @property
@@ -854,13 +870,14 @@ def validate_checkpoint_schema(handle):
             "video_ff_hidden": block.video_ff_hidden,
             "audio_ff_hidden": block.audio_ff_hidden,
         })
-    if len(reports) != 48 or any(item["tensors"] != 84 for item in reports):
-        raise RuntimeError("LTX-2.3 gated transformer schema validation failed")
+    if len(reports) != 48 or any(item["tensors"] != 86 for item in reports):
+        raise RuntimeError("LTX-2.3 cross-attention-AdaLN gated transformer schema validation failed")
     return {
         "blocks_checked": len(reports),
-        "blocks_ok": sum(item["tensors"] == 84 for item in reports),
-        "tensors_per_block": 84,
+        "blocks_ok": sum(item["tensors"] == 86 for item in reports),
+        "tensors_per_block": 86,
         "attention_gate_modules_per_block": 6,
+        "cross_attention_adaln": True,
     }
 
 

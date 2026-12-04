@@ -199,7 +199,7 @@ class LTX23BetaEngine:
         audio_path = None
         output_id = uuid.uuid4().hex
 
-        package = self._core("gguf_mmap")
+        package = self._core("studio.beta_runtime.gguf_mmap_v23")
         runtime_module = self._core("studio.standalone_runtime.runtime_model")
         conditioning_module = self._core("studio.beta_runtime.conditioning_v23")
         sampler_module = self._core("beta_sampler_v23")
@@ -239,7 +239,7 @@ class LTX23BetaEngine:
 
             self._check_cancelled(cancel_event, cancelled_error)
             self._report(progress, started, 1, "Mapping LTX-2.3 GGUF checkpoint")
-            gguf_handle = package.LTX2GGUFHandle(str(Path(settings["gguf_path"]).expanduser()))
+            gguf_handle = package.LTX23GGUFHandle(str(Path(settings["gguf_path"]).expanduser()))
             runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
             native_runtime = runtime_module.LTX2NativeRuntime(
                 runtime_model,
