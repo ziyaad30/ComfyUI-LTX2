@@ -212,8 +212,12 @@ class LTX23BetaEngine:
                 raise ValueError("Enter a prompt first.")
 
             steps = int(payload.get("steps", sampler_module.distilled_step_count()))
-            if not 1 <= steps <= 50:
-                raise ValueError("Sampling steps must be between 1 and 50.")
+            if not 4 <= steps <= 8:
+                raise ValueError(
+                    "This beta runtime is validated for the LTX-2.3 Distilled GGUF only "
+                    "and accepts 4-8 denoising steps. Dev GGUF requires a separate "
+                    "20+ step schedule and is not supported by this sampler."
+                )
             frame_rate = float(payload.get("frame_rate", 24.0))
             width = int(payload.get("width", 768))
             height = int(payload.get("height", 512))
