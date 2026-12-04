@@ -1,15 +1,34 @@
 from __future__ import annotations
 
 import json
+import threading
+import uuid
 from pathlib import Path
+from queue import Empty, Queue
 from typing import Any
 
-from flask import Flask, jsonify, render_template_string, request
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
+
+from beta_engine_v23 import LTX23BetaEngine
 
 ROOT = Path(__file__).resolve().parent
-BETA_SETTINGS_PATH = ROOT / "beta_settings.json"
+SETTINGS_PATH = ROOT / "beta_settings.json"
+OUTPUT_DIR = ROOT / "beta_outputs"
+UPLOAD_DIR = ROOT / "beta_uploads"
 
-DEFAULT_BETA_SETTINGS: dict[str, str] = {
+app = Flask(__name__, template_folder="templates", static_folder="static")
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+engine = LTX23BetaEngine()
+jobs: dict[str, dict[str, Any]] = {}
+job_events: dict[str, Queue] = {}
+job_cancel: dict[str, threading.Event] = {}
+jobs_lock = threading.Lock()
+system_monitor_lock = threading.Lock()
+nvml_handle = None
+nvml_error = None
+
+
+DEFAULT_SETTINGS = {
     "gguf_path": r"C:\Users\User\PycharmProjects\pythonProject\models\diffusion_models\ltx-2.3-22b-distilled-1.1-Q3_K_S.gguf",
     "gemma_model_path": r"C:\Users\User\PycharmProjects\pythonProject\models\clip\gemma-3-12b-it-Q3_K_S.gguf",
     "connector_path": r"C:\Users\User\PycharmProjects\pythonProject\models\clip\ltx-2.3-22b-distilled_embeddings_connectors.safetensors",
@@ -17,118 +36,311 @@ DEFAULT_BETA_SETTINGS: dict[str, str] = {
     "audio_vae_path": r"C:\Users\User\PycharmProjects\pythonProject\models\vae\ltx-2.3-22b-distilled_audio_vae.safetensors",
 }
 
-app = Flask(__name__)
 
-
-def load_beta_settings() -> dict[str, str]:
-    settings = DEFAULT_BETA_SETTINGS.copy()
-    if BETA_SETTINGS_PATH.is_file():
+def load_settings() -> dict[str, Any]:
+    settings = DEFAULT_SETTINGS.copy()
+    if SETTINGS_PATH.is_file():
         try:
-            saved = json.loads(BETA_SETTINGS_PATH.read_text(encoding="utf-8"))
-            if isinstance(saved, dict):
-                for key in settings:
-                    value = saved.get(key)
-                    if value is not None and str(value).strip():
-                        settings[key] = str(value).strip()
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                settings.update({
+                    key: str(value).strip()
+                    for key, value in data.items()
+                    if key in DEFAULT_SETTINGS and value is not None and str(value).strip()
+                })
         except (OSError, json.JSONDecodeError):
             app.logger.warning("Ignoring unreadable beta_settings.json")
     return settings
 
 
-def save_beta_settings(payload: dict[str, Any]) -> dict[str, str]:
-    settings = {
-        key: str(payload.get(key, "")).strip()
-        for key in DEFAULT_BETA_SETTINGS
-    }
-    BETA_SETTINGS_PATH.write_text(
-        json.dumps(settings, indent=2),
-        encoding="utf-8",
-    )
-    return settings
+def save_settings(data: dict[str, Any]) -> None:
+    SETTINGS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def checkpoint_status(settings: dict[str, str]) -> dict[str, dict[str, Any]]:
-    return {
-        key: {
-            "path": value,
-            "exists": Path(value).expanduser().is_file(),
-        }
-        for key, value in settings.items()
-    }
+def publish(job_id: str, event: dict[str, Any]) -> None:
+    with jobs_lock:
+        queue = job_events.get(job_id)
+    if queue is not None:
+        queue.put(event)
 
 
-BETA_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LTX-2.3 Studio Beta</title>
-<style>
-:root{color-scheme:dark;font:15px/1.5 Segoe UI,Arial,sans-serif;background:#101319;color:#e8edf5}
-body{max-width:900px;margin:40px auto;padding:0 20px}h1{margin-bottom:4px}
-.sub{color:#9aa8bb;margin:0 0 28px}.panel{background:#191f29;border:1px solid #303b4b;border-radius:12px;padding:22px;margin:18px 0}
-label{display:block;color:#b8c4d5;margin:15px 0 5px}input{box-sizing:border-box;width:100%;padding:11px;border-radius:7px;border:1px solid #465367;background:#0e131a;color:#f4f7fb}
-button{margin-top:20px;padding:11px 18px;border:0;border-radius:7px;background:#8bb8ff;color:#101722;font-weight:700;cursor:pointer}
-#status{white-space:pre-wrap;color:#b9c9dc}.warning{color:#f0c879}
-</style></head>
-<body>
-<h1>LTX-2.3 Studio <span class="warning">BETA</span></h1>
-<p class="sub">Isolated beta configuration · production settings and runtime are not loaded.</p>
-<section class="panel"><h2>Beta checkpoints</h2>
-<form id="settings"></form><button form="settings" type="submit">Save beta settings</button>
-</section>
-<section class="panel"><h2>Checkpoint status</h2><div id="status">Checking…</div></section>
-<script>
-const fields=[
- ["gguf_path","LTX-2.3 diffusion GGUF"],["gemma_model_path","Gemma 3 GGUF"],
- ["connector_path","V2 aggregate projection checkpoint"],["video_vae_path","Beta video VAE"],
- ["audio_vae_path","Beta audio VAE"]
-];
-const form=document.getElementById("settings");
-for(const [id,label] of fields){const l=document.createElement("label");l.htmlFor=id;l.textContent=label;const i=document.createElement("input");i.id=id;i.name=id;i.required=true;form.append(l,i);}
-async function refresh(){
- const r=await fetch("/api/status"),d=await r.json();
- for(const [id,value] of Object.entries(d.settings)){const e=document.getElementById(id);if(e)e.value=value;}
- document.getElementById("status").textContent=Object.entries(d.checkpoints).map(([k,v])=>(v.exists?"✓ ":"✗ ")+k+": "+(v.exists?"found":"not found")).join("\n");
-}
-form.addEventListener("submit",async e=>{e.preventDefault();const data={};for(const [id] of fields)data[id]=document.getElementById(id).value;
- const r=await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
- const d=await r.json();document.getElementById("status").textContent=d.saved?"Beta settings saved.\n"+Object.entries(d.checkpoints).map(([k,v])=>(v.exists?"✓ ":"✗ ")+k+": "+(v.exists?"found":"not found")).join("\n"):d.error;
-});
-refresh();
-</script></body></html>"""
+def run_job(job_id: str, payload: dict[str, Any]) -> None:
+    try:
+        with jobs_lock:
+            jobs[job_id]["status"] = "running"
+        publish(job_id, {"type": "status", "status": "running"})
+        def report_progress(data):
+            with jobs_lock:
+                jobs[job_id]["progress"] = data
+            publish(job_id, {"type": "progress", **data})
+
+        selected_engine = engine
+        result = selected_engine.generate(
+            payload,
+            load_settings(),
+            report_progress,
+            job_cancel[job_id],
+        )
+        with jobs_lock:
+            jobs[job_id].update(status="completed", result=result)
+        publish(job_id, {"type": "complete", "result": result})
+    except Exception as exc:
+        if type(exc).__name__ == "LTX2GenerationCancelled":
+            with jobs_lock:
+                jobs[job_id].update(status="cancelled")
+            publish(job_id, {"type": "cancelled"})
+            return
+        app.logger.exception("Generation job %s failed", job_id)
+        message = f"{type(exc).__name__}: {exc}"
+        with jobs_lock:
+            jobs[job_id].update(status="failed", error=message)
+        publish(job_id, {"type": "error", "error": message})
 
 
 @app.get("/")
-def beta_index():
-    return render_template_string(BETA_PAGE)
+def index():
+    return render_template("beta_index.html")
+
+
+@app.get("/api/system")
+def api_system():
+    try:
+        import psutil
+        memory = psutil.virtual_memory()
+        cpu_percent = psutil.cpu_percent(interval=None)
+    except ImportError:
+        return jsonify({"error": "System monitor dependency missing. Install requirements.txt."}), 503
+
+    gpu = {"available": False, "error": "NVIDIA telemetry unavailable"}
+    global nvml_handle, nvml_error
+    with system_monitor_lock:
+        if nvml_handle is None and nvml_error is None:
+            try:
+                import pynvml
+                pynvml.nvmlInit()
+                nvml_handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            except Exception as exc:
+                nvml_error = f"{type(exc).__name__}: {exc}"
+
+        if nvml_handle is not None:
+            try:
+                import pynvml
+                gpu_memory = pynvml.nvmlDeviceGetMemoryInfo(nvml_handle)
+                gpu = {
+                    "available": True,
+                    "used_mb": round(gpu_memory.used / (1024 * 1024)),
+                    "total_mb": round(gpu_memory.total / (1024 * 1024)),
+                    "percent": round((gpu_memory.used / gpu_memory.total) * 100, 1),
+                }
+            except Exception as exc:
+                gpu = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
+        elif nvml_error:
+            gpu = {"available": False, "error": nvml_error}
+
+        if not gpu["available"]:
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    free_bytes, total_bytes = torch.cuda.mem_get_info(0)
+                    used_bytes = total_bytes - free_bytes
+                    gpu = {
+                        "available": True,
+                        "used_mb": round(used_bytes / (1024 * 1024)),
+                        "total_mb": round(total_bytes / (1024 * 1024)),
+                        "percent": round((used_bytes / total_bytes) * 100, 1),
+                        "source": "CUDA",
+                    }
+            except Exception as exc:
+                gpu = {
+                    "available": False,
+                    "error": f"NVML: {nvml_error}; CUDA: {type(exc).__name__}: {exc}",
+                }
+
+    return jsonify({
+        "gpu": gpu,
+        "ram": {
+            "used_mb": round(memory.used / (1024 * 1024)),
+            "total_mb": round(memory.total / (1024 * 1024)),
+            "percent": round(memory.percent, 1),
+        },
+        "cpu_percent": round(cpu_percent, 1),
+    })
 
 
 @app.get("/api/status")
-def beta_status():
-    settings = load_beta_settings()
+def api_status():
+    with jobs_lock:
+        active_job = next(
+            (
+                {
+                    "id": job["id"],
+                    "status": job["status"],
+                    "progress": job.get("progress"),
+                }
+                for job in reversed(list(jobs.values()))
+                if job["status"] in {"queued", "running", "cancelling"}
+            ),
+            None,
+        )
+    engine_ready = engine._ready if active_job else engine.is_ready(load_settings())
     return jsonify({
         "application": "LTX-2.3 Studio Beta",
-        "production_runtime_loaded": False,
-        "settings_file": str(BETA_SETTINGS_PATH),
-        "settings": settings,
-        "checkpoints": checkpoint_status(settings),
-        "generation_ready": False,
-        "message": "Beta checkpoint configuration is isolated. V2 generation runtime is not wired yet.",
+        "engine_ready": engine_ready,
+        "engine_message": engine.status_message(),
+        "settings": load_settings(),
+        "active_job": active_job,
     })
 
 
 @app.post("/api/settings")
-def beta_save_settings():
+def api_save_settings():
     payload = request.get_json(silent=True) or {}
-    if not isinstance(payload, dict):
-        return jsonify({"saved": False, "error": "Expected a JSON object."}), 400
-    settings = save_beta_settings(payload)
-    return jsonify({
-        "saved": True,
-        "settings": settings,
-        "checkpoints": checkpoint_status(settings),
-        "production_settings_modified": False,
-    })
+    allowed = {
+        "gguf_path",
+        "gemma_model_path",
+        "connector_path",
+        "video_vae_path",
+        "audio_vae_path",
+    }
+    settings = {key: str(payload.get(key, "")).strip() for key in allowed}
+    save_settings(settings)
+    return jsonify({"saved": True, "settings": settings})
+
+
+@app.get("/outputs/<path:filename>")
+def api_output_file(filename: str):
+    return send_from_directory(OUTPUT_DIR, filename, conditional=True)
+
+
+@app.post("/api/upload-image")
+def api_upload_image():
+    uploaded = request.files.get("image")
+    if uploaded is None or not uploaded.filename:
+        return jsonify({"error": "Choose an image to upload."}), 400
+    try:
+        from PIL import Image
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        image_id = uuid.uuid4().hex
+        image_path = UPLOAD_DIR / (image_id + ".png")
+        with Image.open(uploaded.stream) as source:
+            if source.format not in {"PNG", "JPEG", "WEBP"}:
+                return jsonify({"error": "Use a PNG, JPG, or WebP image."}), 400
+            source.convert("RGB").save(image_path, format="PNG", optimize=True)
+        return jsonify({"image_path": str(image_path), "filename": uploaded.filename})
+    except Exception as exc:
+        return jsonify({"error": "Could not read image: " + type(exc).__name__ + ": " + str(exc)}), 400
+
+
+@app.post("/api/generate")
+def api_generate():
+    with jobs_lock:
+        active_job = next(
+            (
+                job for job in jobs.values()
+                if job["status"] in {"queued", "running", "cancelling"}
+            ),
+            None,
+        )
+    if active_job is not None:
+        return jsonify({
+            "error": "A generation is already in progress. Wait for it to finish or stop it before starting another.",
+            "code": "generation_busy",
+            "active_job_id": active_job["id"],
+            "status": active_job["status"],
+        }), 409
+
+    if not engine.is_ready(load_settings()):
+        return jsonify({
+            "error": engine.status_message(),
+            "code": "engine_not_ready",
+        }), 503
+
+    payload = request.get_json(silent=True) or {}
+    mode = str(payload.get("mode", "t2v")).lower()
+    if mode != "t2v":
+        return jsonify({"error": "The isolated LTX-2.3 beta currently supports text-to-video only."}), 400
+    payload["mode"] = "t2v"
+    prompt = str(payload.get("prompt", "")).strip()
+    if not prompt:
+        return jsonify({"error": "Enter a prompt first."}), 400
+
+    job_id = uuid.uuid4().hex
+    with jobs_lock:
+        active_job = next(
+            (
+                job for job in jobs.values()
+                if job["status"] in {"queued", "running", "cancelling"}
+            ),
+            None,
+        )
+        if active_job is not None:
+            return jsonify({
+                "error": "A generation is already in progress. Wait for it to finish or stop it before starting another.",
+                "code": "generation_busy",
+                "active_job_id": active_job["id"],
+                "status": active_job["status"],
+            }), 409
+
+        jobs[job_id] = {"id": job_id, "status": "queued", "progress": None}
+        job_events[job_id] = Queue()
+        job_cancel[job_id] = threading.Event()
+
+    worker = threading.Thread(
+        target=run_job,
+        args=(job_id, payload),
+        daemon=True,
+        name=f"ltx23-beta-job-{job_id[:8]}",
+    )
+    worker.start()
+    return jsonify({"job_id": job_id, "status": "queued"})
+
+
+@app.post("/api/jobs/<job_id>/cancel")
+def api_cancel_job(job_id: str):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        cancel_event = job_cancel.get(job_id)
+        if job is None or cancel_event is None:
+            return jsonify({"error": "Unknown generation job."}), 404
+        if job["status"] in {"completed", "failed", "cancelled"}:
+            return jsonify({"status": job["status"], "cancelled": False})
+        cancel_event.set()
+        job["status"] = "cancelling"
+    publish(job_id, {"type": "status", "status": "cancelling"})
+    return jsonify({"status": "cancelling", "cancelled": True})
+
+
+@app.get("/api/jobs/<job_id>")
+def api_job(job_id: str):
+    with jobs_lock:
+        job = jobs.get(job_id)
+    if job is None:
+        return jsonify({"error": "Unknown generation job."}), 404
+    return jsonify(job)
+
+
+@app.get("/api/jobs/<job_id>/events")
+def api_job_events(job_id: str):
+    with jobs_lock:
+        queue = job_events.get(job_id)
+    if queue is None:
+        return jsonify({"error": "Unknown generation job."}), 404
+
+    def stream():
+        while True:
+            try:
+                event = queue.get(timeout=20)
+                yield f"data: {json.dumps(event)}\n\n"
+                if event.get("type") in {"complete", "error", "cancelled"}:
+                    break
+            except Empty:
+                yield ": keep-alive\n\n"
+
+    return Response(
+        stream(),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 if __name__ == "__main__":
