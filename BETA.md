@@ -90,7 +90,7 @@ Important recent I2V loader correction:
 - This fixes the loader binding error only; it is not proof of I2V correctness or quality.
 - The earlier attempt to re-noise the preserved reference at each sigma was incorrect for this sampler: those tokens are assigned timestep zero. It has been reverted to the clean-reference input behavior used by the working LTX-2 I2V engine.
 - This I2V-only branch runs only when `noise_mask` is present; the confirmed T2V path (no mask) is unchanged.
-- Sampler correction commit: `dc39f36ba1df0a037588916f591ac83192fa8076`.
+- Clean-reference sampler correction commit: `034c8bc7d8756d4576d13619f584f7bc102fc3a8` (follow-up cleanup: `e18bf152942f56b542b9d3fe3372e8acfe5b6dab`).
 
 ## Rules for future changes
 
