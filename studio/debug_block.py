@@ -64,7 +64,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:14px;
 <p class="note">Dummy 640 × 360 (16:9) video · 3.00 seconds · 24 FPS · 73 frames · edge-padded to 640 × 384 for VAE alignment · latent grid 20 × 12 (240 tokens) · 4 sampling steps · 48 transformer blocks per step. This is close to the 225-token 480 × 480 workload. Dummy AV conditioning is used; the actual distilled GGUF supplies the block weights. Gemma and both VAEs are not loaded.</p>
 <p class="note">The benchmark runs sequential first, then overlapped prefetch. The prefetch path uses one reusable GPU staging pool and one bounded (maximum 256 MiB) pinned host buffer set. It reads the next block into pinned RAM on a worker thread while the current block computes, then transfers into the single GPU pool after the current block finishes. It does not change transformer math.</p>
 <p class="path" id="model-path">Reading configured GGUF path…</p>
-<button id="run" type="button" onclick="startTest()">Run comparison</button>
+<button id="preflight" type="button" onclick="preflightTest()">Quick preflight (no model/GPU)</button>\n<button id="run" type="button" onclick="startTest()">Run comparison</button>
 <button id="stop" type="button" onclick="stopTest()" disabled>STOP TEST</button>
 </section>
 <section class="panel" aria-live="polite">
@@ -100,6 +100,12 @@ function render(s){
 async function refresh(){
   try{const r=await fetch('/api/status');render(await r.json());}
   catch(e){document.getElementById('detail').textContent='Status request failed: '+String(e);}
+}
+async function preflightTest(){
+  document.getElementById('report').textContent='Running quick host-buffer preflight…';
+  const r=await fetch('/api/preflight',{method:'POST'});
+  const d=await r.json();
+  document.getElementById('report').textContent=JSON.stringify(d,null,2);
 }
 async function startTest(){
   document.getElementById('report').textContent='Starting benchmark…';
@@ -222,7 +228,7 @@ class SinglePoolPrefetch:
             shape = tuple(int(x) for x in shape)
             slot = self.owner.host_slots.get(key)
             if slot is None or tuple(slot.shape) != shape or slot.dtype != dtype:
-                pinned = torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)
+                # This buffer is written by the background prefetch thread. Allocate it\n                # outside inference mode so cross-thread copy_ is always legal.\n                with torch.inference_mode(False):\n                    pinned = torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)\n                if torch.is_inference(pinned):\n                    raise RuntimeError("Pinned host staging buffer was unexpectedly created as an inference tensor.")
                 size = pinned.numel() * pinned.element_size()
                 if self.owner.host_pinned_bytes + size > self.owner.MAX_PINNED_BYTES:
                     raise MemoryError(
@@ -294,7 +300,43 @@ class SinglePoolPrefetch:
         }
         self._released = False
 
-    def _stage_block(self, block_index):
+    def validate_host_prefetch_buffer() -> dict[str, Any]:
+    """Fast CPU-only regression test for pinned-buffer writes from a worker thread."""
+    import torch
+
+    source = torch.arange(256, dtype=torch.float32)
+    with torch.inference_mode():
+        with torch.inference_mode(False):
+            pinned = torch.empty(source.shape, dtype=source.dtype, device="cpu", pin_memory=True)
+        if torch.is_inference(pinned):
+            raise RuntimeError("Pinned buffer is an inference tensor.")
+    errors: list[str] = []
+
+    def copy_on_worker():
+        try:
+            pinned.copy_(source)
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+
+    thread = threading.Thread(target=copy_on_worker, daemon=True)
+    thread.start()
+    thread.join()
+    if errors:
+        raise RuntimeError(errors[0])
+    if not torch.equal(pinned, source):
+        raise RuntimeError("Worker-thread pinned-buffer copy produced incorrect values.")
+    return {
+        "test_id": "LTX23-PREFETCH-HOST-BUFFER-001",
+        "result": "PASS",
+        "inference_tensor": bool(torch.is_inference(pinned)),
+        "worker_thread_copy": True,
+        "values_match": True,
+        "disk_writes": 0,
+        "production_files_modified": False,
+    }
+
+
+def _stage_block(self, block_index):
         batch = self.Batch(self)
         block = self.block_type(self.reader, block_index, batch)
         return {"block": block, "batch": batch, "index": block_index}
@@ -667,6 +709,20 @@ def worker(cancel_event: threading.Event):
 @app.get("/")
 def index():
     return render_template_string(PAGE)
+
+
+@app.post("/api/preflight")
+def api_preflight():
+    try:
+        return jsonify(validate_host_prefetch_buffer())
+    except Exception as exc:
+        return jsonify({
+            "test_id": "LTX23-PREFETCH-HOST-BUFFER-001",
+            "result": "ERROR",
+            "error": f"{type(exc).__name__}: {exc}",
+            "disk_writes": 0,
+            "production_files_modified": False,
+        }), 500
 
 
 @app.get("/api/status")
