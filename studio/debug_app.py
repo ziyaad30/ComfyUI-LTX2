@@ -664,39 +664,29 @@ def _prepare_ltx23_conditioning(prompt):
 
     settings = _load_refinement_settings()
     _configure_refinement_imports()
-    package = _refinement_module("studio.beta_runtime.gguf_mmap_v23")
     conditioning_module = _refinement_module("studio.beta_runtime.conditioning_v23")
-    gguf_handle = None
-    try:
-        _set_video_progress("Gemma prompt encoding", 12, "Loading Gemma first and encoding the refinement prompt.")
-        gguf_handle = package.LTX23GGUFHandle(settings["gguf_path"])
-        positive = conditioning_module.encode_prompt_v23(
-            prompt=prompt,
-            gemma_path=settings["gemma_model_path"],
-            projection_path=settings["connector_path"],
-            gguf_path=settings["gguf_path"],
-            gpu_layers=15,
-            gguf_reader=gguf_handle.reader,
-        )
-        # Keep the compact AV context in host RAM during VAE work; release its
-        # CUDA allocation before the video VAE is loaded.
-        positive_cpu = []
-        for context, metadata in positive:
-            cpu_metadata = {
-                key: value.detach().to(device="cpu") if isinstance(value, torch.Tensor) else value
-                for key, value in metadata.items()
-            }
-            positive_cpu.append([context.detach().to(device="cpu"), cpu_metadata])
-        del positive
-        torch.cuda.empty_cache()
-        return settings, positive_cpu
-    finally:
-        if gguf_handle is not None:
-            close = getattr(gguf_handle, "close", None)
-            if callable(close):
-                close()
-        del gguf_handle
-        torch.cuda.empty_cache()
+    _set_video_progress("Gemma prompt encoding", 12, "Loading Gemma first and encoding the refinement prompt.")
+    # No GGUF handle is opened here. encode_prompt_v23 captures and closes
+    # Gemma first, then opens the GGUF reader only for connector conditioning.
+    positive = conditioning_module.encode_prompt_v23(
+        prompt=prompt,
+        gemma_path=settings["gemma_model_path"],
+        projection_path=settings["connector_path"],
+        gguf_path=settings["gguf_path"],
+        gpu_layers=15,
+    )
+    # Keep the compact AV context in host RAM during VAE work; release its
+    # CUDA allocation before the video VAE is loaded.
+    positive_cpu = []
+    for context, metadata in positive:
+        cpu_metadata = {
+            key: value.detach().to(device="cpu") if isinstance(value, torch.Tensor) else value
+            for key, value in metadata.items()
+        }
+        positive_cpu.append([context.detach().to(device="cpu"), cpu_metadata])
+    del positive
+    torch.cuda.empty_cache()
+    return settings, positive_cpu
 
 
 def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes, frame_count, frame_rate, audio_present, settings, positive_cpu, steps=3, seed=0):
