@@ -83,6 +83,17 @@ function setProgress(percent, label) {
   if (label) byId("progress-label").textContent = label;
 }
 
+function formatElapsed(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const seconds = typeof value === "number" ? value : Number.parseFloat(String(value));
+  if (!Number.isFinite(seconds) || seconds < 0) return String(value);
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remainder = total % 60;
+  return [hours, minutes, remainder].map(part => String(part).padStart(2, "0")).join(":");
+}
+
 function showJobResult(result) {
   if (result && result.video_url) {
     byId("result-video").src = result.video_url;
@@ -127,7 +138,7 @@ function applyJobProgress(progress) {
   setProgress(progress.percent, progress.label);
   if (progress.step) byId("metric-step").textContent = progress.step;
   if (progress.block) byId("metric-block").textContent = progress.block;
-  if (progress.elapsed) byId("metric-time").textContent = progress.elapsed;
+  if (progress.elapsed !== undefined && progress.elapsed !== null) byId("metric-time").textContent = formatElapsed(progress.elapsed);
   updateETA(progress);
 }
 
@@ -307,7 +318,7 @@ async function startGeneration(mode = "t2v") {
       setProgress(event.percent, event.label);
       if (event.step) byId("metric-step").textContent = event.step;
       if (event.block) byId("metric-block").textContent = event.block;
-      if (event.elapsed) byId("metric-time").textContent = event.elapsed;
+      if (event.elapsed !== undefined && event.elapsed !== null) byId("metric-time").textContent = formatElapsed(event.elapsed);
       updateETA(event);
       if (event.message) addLog(event.message);
     } else if (event.type === "complete") {
