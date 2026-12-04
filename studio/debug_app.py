@@ -42,6 +42,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="ggufRun" onclick="runGgufTest()">Inspect GGUF connector weights</button>
 <button id="schemaRun" onclick="runConnectorSchemaTest()" style="margin-left:8px">Validate full connector schema</button>
 <button id="runtimeRun" onclick="runRuntimeCompatibilityTest()" style="margin:8px 0 0">Compare standalone runtime</button>
+<button id="mappingRun" onclick="runConnectorMappingTest()" style="margin:8px 0 0 8px">Validate GGUF weight mapping</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -87,6 +88,16 @@ async function runRuntimeCompatibilityTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Compare standalone runtime";}
+}
+async function runConnectorMappingTest(){
+ const button=document.getElementById("mappingRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Validating weight mapping…";report.textContent="Comparing every GGUF connector tensor with beta runtime parameter names and shapes on meta device…";
+ try{const response=await fetch("/api/test/gguf-connector-weight-mapping",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({gguf_path:document.getElementById("gguf").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Validate GGUF weight mapping";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -532,6 +543,126 @@ def gguf_runtime_compatibility_test():
         log.error("GGUF runtime compatibility test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-GGUF-RUNTIME-COMPAT-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+
+def _validate_gguf_connector_weight_mapping(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    try:
+        import importlib.util
+        import torch
+        from gguf import GGUFReader
+    except ImportError as exc:
+        raise RuntimeError(f"Required diagnostic dependency is unavailable: {exc.name}") from exc
+
+    runtime_path = Path(__file__).parent / "beta_runtime" / "embeddings_connector.py"
+    if not runtime_path.is_file():
+        raise FileNotFoundError(f"Beta connector module not found: {runtime_path}")
+    spec = importlib.util.spec_from_file_location("ltx23_weight_mapping_diagnostic", runtime_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load beta connector module")
+    runtime_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime_module)
+
+    reader = GGUFReader(str(path), mode="r")
+    gguf_tensors = {str(t.name): t for t in reader.tensors}
+    configs = {
+        "video": {"prefix": "video_embeddings_connector", "width": 4096, "heads": 32, "head_dim": 128},
+        "audio": {"prefix": "audio_embeddings_connector", "width": 2048, "heads": 32, "head_dim": 64},
+    }
+    modality_results = {}
+    all_ok = True
+
+    for modality, cfg in configs.items():
+        model = runtime_module.StandaloneEmbeddings1DConnector(
+            attention_head_dim=cfg["head_dim"],
+            num_attention_heads=cfg["heads"],
+            num_layers=8,
+            positional_embedding_max_pos=[4096],
+            num_learnable_registers=128,
+            apply_gated_attention=True,
+            dtype=torch.float16,
+            device=torch.device("meta"),
+        )
+        runtime_state = model.state_dict()
+        prefix = cfg["prefix"]
+        mapped = 0
+        missing = []
+        shape_mismatches = []
+        for runtime_name, parameter in runtime_state.items():
+            gguf_name = prefix + "." + runtime_name
+            tensor = gguf_tensors.get(gguf_name)
+            if tensor is None:
+                missing.append(runtime_name)
+                continue
+            runtime_shape = [int(v) for v in parameter.shape]
+            expected_gguf_shape = list(reversed(runtime_shape)) if len(runtime_shape) == 2 else runtime_shape
+            actual_gguf_shape = [int(v) for v in tensor.shape]
+            if actual_gguf_shape != expected_gguf_shape:
+                shape_mismatches.append({
+                    "key": runtime_name,
+                    "expected_gguf_shape": expected_gguf_shape,
+                    "actual_gguf_shape": actual_gguf_shape,
+                })
+            else:
+                mapped += 1
+
+        prefix_names = [name for name in gguf_tensors if name.startswith(prefix + ".")]
+        expected_count = len(runtime_state)
+        unexpected = max(0, len(prefix_names) - expected_count)
+        modality_ok = (
+            not missing and not shape_mismatches and unexpected == 0
+            and len(prefix_names) == expected_count
+        )
+        modality_results[modality] = {
+            "gguf_tensor_count": len(prefix_names),
+            "runtime_parameter_count": expected_count,
+            "mapped_shape_ok": mapped,
+            "missing_runtime_parameters": len(missing),
+            "unexpected_gguf_tensors": unexpected,
+            "shape_mismatch_count": len(shape_mismatches),
+            "mapping_ok": modality_ok,
+            **({"missing_examples": missing[:3]} if missing else {}),
+            **({"shape_mismatch_examples": shape_mismatches[:2]} if shape_mismatches else {}),
+        }
+        all_ok = all_ok and modality_ok
+        del runtime_state, model
+
+    return {
+        "tensor_count": len(reader.tensors),
+        "modalities": modality_results,
+        "weight_mapping_ok": all_ok,
+        "memory_mode": "PyTorch meta device; parameter storage not allocated; GGUF tensor payloads not loaded",
+        "scope": "Exact runtime state-dict key mapping and GGUF shape-orientation validation; no dequantization or inference",
+    }
+
+
+@app.post("/api/test/gguf-connector-weight-mapping")
+def gguf_connector_weight_mapping_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("gguf_path", DEFAULT_GGUF))).expanduser()
+        report = _validate_gguf_connector_weight_mapping(path)
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-WEIGHT-MAP-001",
+            "result": "PASS" if report["weight_mapping_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("GGUF connector weight mapping failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-GGUF-CONNECTOR-WEIGHT-MAP-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
