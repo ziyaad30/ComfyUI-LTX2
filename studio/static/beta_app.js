@@ -261,6 +261,7 @@ async function startGeneration(mode = "t2v") {
   const payload = {
     mode: mode,
     prompt: byId(prefix + "prompt").value.trim(),
+    steps: Number(byId(prefix + "steps").value),
     frame_rate: Number(byId(prefix + "fps").value),
     duration_seconds: Number(byId(prefix + "duration").value),
     width: Number(byId(prefix + "width").value),

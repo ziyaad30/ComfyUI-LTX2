@@ -211,7 +211,9 @@ class LTX23BetaEngine:
             if not prompt:
                 raise ValueError("Enter a prompt first.")
 
-            steps = sampler_module.distilled_step_count()
+            steps = int(payload.get("steps", sampler_module.distilled_step_count()))
+            if not 1 <= steps <= 50:
+                raise ValueError("Sampling steps must be between 1 and 50.")
             frame_rate = float(payload.get("frame_rate", 24.0))
             width = int(payload.get("width", 768))
             height = int(payload.get("height", 512))
@@ -328,6 +330,7 @@ class LTX23BetaEngine:
                 working_set_trim_interval=15,
                 cancel_event=cancel_event,
                 progress_callback=sampler_progress,
+                steps=steps,
             )
 
             self._check_cancelled(cancel_event, cancelled_error)

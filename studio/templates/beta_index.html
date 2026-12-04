@@ -44,8 +44,9 @@
 
         <div class="settings-grid">
           <div class="field">
-            <label>Sampling schedule</label>
-            <div class="field-hint">Distilled-1.1 · checkpoint-defined sigma schedule</div>
+            <label for="steps">Sampling steps</label>
+            <input id="steps" type="number" min="1" max="50" step="1" value="8">
+            <span class="field-hint">Distilled models: typically 4–8 steps. Adjustable.</span>
           </div>
           <div class="field">
             <label for="duration">Duration (seconds)</label>
@@ -106,7 +107,7 @@
             <input id="i2v-strength" type="number" min="0" max="1" step="0.05" value="1">
             <span class="field-hint">1.0 preserves the reference frame strongly.</span>
           </div>
-          <div class="field"><label>Sampling schedule</label><div class="field-hint">Distilled-1.1 · checkpoint-defined sigma schedule</div></div>
+          <div class="field"><label for="i2v-steps">Sampling steps</label><input id="i2v-steps" type="number" min="1" max="50" step="1" value="8"><span class="field-hint">Distilled models: typically 4–8 steps. Adjustable.</span></div>
           <div class="field">
             <label for="i2v-duration">Duration (seconds)</label>
             <input id="i2v-duration" type="number" min="0.1" max="120" step="0.1" value="2">
@@ -190,6 +191,6 @@
     </main>
     <footer>Runs locally · Python backend · CUDA inference only</footer>
   </div>
-  <script src="/static/beta_app.js?v=cuda-conditioning-schedule-derived-2"></script>
+  <script src="/static/beta_app.js?v=user-configurable-steps-1"></script>
 </body>
 </html>

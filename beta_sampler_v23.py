@@ -888,8 +888,22 @@ def distilled_step_count() -> int:
     return len(DISTILLED_SIGMAS) - 1
 
 
-def _sigma_schedule():
-    return DISTILLED_SIGMAS
+def _sigma_schedule(steps=None):
+    """Build a requested number of intervals across the checkpoint's sigma curve."""
+    if steps is None:
+        return DISTILLED_SIGMAS
+    steps = int(steps)
+    if not 1 <= steps <= 50:
+        raise ValueError("Sampling steps must be between 1 and 50.")
+    if steps == len(DISTILLED_SIGMAS) - 1:
+        return DISTILLED_SIGMAS
+    # Preserve both checkpoint endpoints and its non-linear curve while allowing
+    # the user to choose the number of denoising intervals in Studio.
+    positions = np.linspace(0.0, len(DISTILLED_SIGMAS) - 1, steps + 1)
+    return tuple(float(v) for v in np.interp(
+        positions, np.arange(len(DISTILLED_SIGMAS), dtype=np.float64),
+        np.asarray(DISTILLED_SIGMAS, dtype=np.float64),
+    ))
 
 class LTX2GenerationCancelled(Exception):
     """Raised when a Studio generation is cooperatively interrupted."""
@@ -944,10 +958,12 @@ def sample_block_swap(
     working_set_trim_interval=15,
     cancel_event=None,
     progress_callback=None,
+    steps=None,
 ):
     if not isinstance(native_model,LTX2NativeRuntime): raise TypeError("Expected native GGUF runtime")
     if not torch.cuda.is_available(): raise RuntimeError("CUDA required; CPU fallback disabled")
-    steps = distilled_step_count()
+    steps = distilled_step_count() if steps is None else int(steps)
+    if not 1 <= steps <= 50: raise ValueError("Sampling steps must be between 1 and 50.")
     if not isinstance(positive,(list,tuple)) or len(positive)!=1: raise ValueError("Expected one positive CONDITIONING entry")
     context=positive[0][0]; metadata=positive[0][1] if len(positive[0])>1 else {}; mask=metadata.get("attention_mask")
     if not isinstance(context,torch.Tensor) or context.ndim!=3 or context.shape[-1]!=(VIDEO_CONTEXT_DIM + AUDIO_CONTEXT_DIM): raise ValueError("Expected LTX-2.3 V2 AV context [B,T,6144] (video=4096, audio=2048)")
@@ -989,7 +1005,7 @@ def sample_block_swap(
     image_latent = (
         video_template["samples"].to(device="cuda") if video_mask is not None else None
     )
-    sigmas=_sigma_schedule(); handle=native_model.handle
+    sigmas=_sigma_schedule(steps); handle=native_model.handle
     b=context.shape[0]
     if video["samples"].shape[0]!=b: raise ValueError("Latent and conditioning batch sizes differ")
     vc,ac=torch.split(context.to(device="cuda",dtype=torch.float32),[VIDEO_CONTEXT_DIM,AUDIO_CONTEXT_DIM],dim=-1)
