@@ -48,6 +48,7 @@ button:disabled{opacity:.55;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:a
 <button id="forwardRun" onclick="runConnectorForwardTest()" style="margin:8px 0 0 8px">Test beta connector forward pass</button>
 <button id="stackRun" onclick="runConnectorStackTest()" style="margin:8px 0 0 8px">Test full 8-block beta stack</button>
 <button id="registerRun" onclick="runConnectorRegisterTest()" style="margin:8px 0 0 8px">Test beta register tokens</button>
+<button id="projectionRun" onclick="runBetaProjectionTest()" style="margin:8px 0 0 8px">Test beta V2 projections</button>
 </section>
 <section class="panel"><div class="head"><strong>Test report</strong><button onclick="copyAll()">Copy all</button></div><pre id="report">Ready.</pre><p class="note" id="status"></p></section>
 </main><script>
@@ -153,6 +154,16 @@ async function runConnectorRegisterTest(){
  fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
  catch(error){fullReport=String(error);report.textContent=fullReport;}
  finally{button.disabled=false;button.textContent="Test beta register tokens";}
+}
+async function runBetaProjectionTest(){
+ const button=document.getElementById("projectionRun"),report=document.getElementById("report");
+ button.disabled=true;button.textContent="Testing V2 projections…";report.textContent="Loading and running actual video/audio aggregate projections one at a time on CPU…";
+ try{const response=await fetch("/api/test/beta-v2-projections",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({connector_path:document.getElementById("connector").value})});
+ const body=await response.text();let result;
+ try{result=JSON.parse(body);}catch(_){throw new Error("Server returned HTTP "+response.status+" instead of JSON: "+body.slice(0,160).replace(/\\s+/g," "));}
+ fullReport=JSON.stringify(result,null,2);report.textContent=fullReport;}
+ catch(error){fullReport=String(error);report.textContent=fullReport;}
+ finally{button.disabled=false;button.textContent="Test beta V2 projections";}
 }
 async function copyAll(){const value=fullReport||document.getElementById("report").textContent;
  try{await navigator.clipboard.writeText(value);document.getElementById("status").textContent="Copied.";}
@@ -1396,6 +1407,126 @@ def beta_connector_registers_test():
         log.error("Beta connector register test failed: %s: %s", type(exc).__name__, exc)
         return jsonify({
             "test_id": "LTX23-BETA-CONNECTOR-REGISTERS-001",
+            "result": "FAIL",
+            "error": f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        }), 500
+
+
+def _test_beta_v2_projections(path: Path) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"V2 projection checkpoint not found: {path}")
+    try:
+        import gc
+        import math
+        import torch
+        import torch.nn.functional as F
+        from safetensors import safe_open
+    except ImportError as exc:
+        raise RuntimeError(f"Required V2 projection-test dependency is unavailable: {exc.name}") from exc
+
+    torch.set_num_threads(min(2, torch.get_num_threads()))
+    batch, tokens, embedding_dim, layer_count = 1, 2, 3840, 49
+    generator = torch.Generator(device="cpu").manual_seed(2304)
+    # Synthetic Gemma layer outputs keep this test independent of Gemma inference.
+    hidden = torch.randn(
+        (batch, tokens, embedding_dim, layer_count),
+        generator=generator,
+        dtype=torch.bfloat16,
+        device="cpu",
+    )
+    attention_mask = torch.tensor([[1, 0]], dtype=torch.bool, device="cpu")
+    variance = torch.mean(hidden ** 2, dim=2, keepdim=True)
+    normalized = hidden * torch.rsqrt(variance + 1e-6)
+    normalized = normalized.reshape(batch, tokens, embedding_dim * layer_count)
+    normalized = torch.where(
+        attention_mask.unsqueeze(-1), normalized, torch.zeros_like(normalized)
+    )
+    preprocessing_ok = (
+        tuple(normalized.shape) == (batch, tokens, 188160)
+        and bool(torch.isfinite(normalized).all().item())
+        and bool(torch.count_nonzero(normalized[:, 1]).item() == 0)
+    )
+    if not preprocessing_ok:
+        raise ValueError("V2 per-token RMS normalization/flatten/mask validation failed")
+
+    modalities = {
+        "video": {"width": 4096, "scale": math.sqrt(4096 / embedding_dim)},
+        "audio": {"width": 2048, "scale": math.sqrt(2048 / embedding_dim)},
+    }
+    reports = {}
+    with safe_open(str(path), framework="pt", device="cpu") as sf:
+        metadata = sf.metadata() or {}
+        if metadata.get("model_version") != "2.3.0":
+            raise ValueError("Projection checkpoint model_version is not 2.3.0")
+        for modality, cfg in modalities.items():
+            prefix = f"text_embedding_projection.{modality}_aggregate_embed"
+            weight_key, bias_key = f"{prefix}.weight", f"{prefix}.bias"
+            if weight_key not in sf.keys() or bias_key not in sf.keys():
+                raise KeyError(f"Missing {modality} aggregate projection weight/bias")
+            weight = sf.get_tensor(weight_key)
+            bias = sf.get_tensor(bias_key)
+            expected_weight = (cfg["width"], 188160)
+            if tuple(weight.shape) != expected_weight or tuple(bias.shape) != (cfg["width"],):
+                raise ValueError(f"{modality} projection tensor shape mismatch")
+            if weight.dtype != torch.bfloat16 or bias.dtype != torch.bfloat16:
+                raise TypeError(f"{modality} projection tensors are not BF16")
+            if not bool(torch.isfinite(weight).all().item()) or not bool(torch.isfinite(bias).all().item()):
+                raise ValueError(f"{modality} projection contains non-finite parameters")
+            projected_input = normalized * cfg["scale"]
+            with torch.inference_mode():
+                output = F.linear(projected_input, weight, bias)
+            output_finite = bool(torch.isfinite(output).all().item())
+            reports[modality] = {
+                "weight_shape": list(weight.shape),
+                "bias_shape": list(bias.shape),
+                "dtype": "bfloat16",
+                "input_shape": list(projected_input.shape),
+                "output_shape": list(output.shape),
+                "output_finite": output_finite,
+                "projection_ok": (
+                    tuple(output.shape) == (batch, tokens, cfg["width"])
+                    and output_finite
+                ),
+            }
+            del output, projected_input, weight, bias
+            gc.collect()
+
+    del normalized, hidden, variance
+    gc.collect()
+    all_ok = preprocessing_ok and all(item["projection_ok"] for item in reports.values())
+    return {
+        "modalities": reports,
+        "gemma_hidden_shape": [batch, tokens, embedding_dim, layer_count],
+        "normalized_shape": [batch, tokens, 188160],
+        "preprocessing_ok": preprocessing_ok,
+        "memory_mode": "CPU BF16; synthetic 49-layer hidden states; actual checkpoint projection weights; video/audio weights loaded and released sequentially; no CUDA",
+        "scope": "Validate V2 per-token RMS normalization, 49-layer flattening, padding mask, modality-specific sqrt(width/3840) scaling, and real BF16 video/audio aggregate projection forward passes. Gemma inference and connector transformers are excluded.",
+        "projection_forward_ok": all_ok,
+    }
+
+
+@app.post("/api/test/beta-v2-projections")
+def beta_v2_projection_test():
+    started = time.perf_counter()
+    try:
+        payload = request.get_json(silent=True) or {}
+        path = Path(str(payload.get("connector_path", DEFAULT_CONNECTOR))).expanduser()
+        report = _test_beta_v2_projections(path)
+        return jsonify({
+            "test_id": "LTX23-BETA-V2-PROJECTIONS-001",
+            "result": "PASS" if report["projection_forward_ok"] else "FAIL",
+            **report,
+            "total_seconds": round(time.perf_counter() - started, 3),
+            "disk_writes": False,
+            "production_files_modified": False,
+        })
+    except Exception as exc:
+        log.error("Beta V2 projection test failed: %s: %s", type(exc).__name__, exc)
+        return jsonify({
+            "test_id": "LTX23-BETA-V2-PROJECTIONS-001",
             "result": "FAIL",
             "error": f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 3),
