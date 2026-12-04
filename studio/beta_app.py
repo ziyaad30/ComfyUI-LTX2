@@ -281,14 +281,9 @@ def api_generate():
     try:
         steps = int(payload.get("steps", 8))
     except (TypeError, ValueError):
-        return jsonify({"error": "Sampling steps must be a positive integer (1–50)."}), 400
-    if not 1 <= steps <= 50:
-        return jsonify({
-            "error": (
-                "Sampling steps must be a positive integer (1–50). "
-                "The current beta sampler supports up to 50 steps."
-            )
-        }), 400
+        return jsonify({"error": "Sampling steps must be a positive integer."}), 400
+    if steps < 1:
+        return jsonify({"error": "Sampling steps must be a positive integer."}), 400
     payload["steps"] = steps
 
     job_id = uuid.uuid4().hex
