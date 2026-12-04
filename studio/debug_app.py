@@ -1749,10 +1749,13 @@ def _test_beta_conditioning_pipeline(projection_path: Path, gguf_path: Path, gem
             states = raw.reshape(n_tokens.value, n_layers.value, n_embd.value).copy()
             if not np.isfinite(states).all():
                 raise ValueError("Gemma capture contains non-finite values")
-            states = torch.from_numpy(states).to(dtype=torch.bfloat16)
-            variance = torch.mean(states ** 2, dim=-1, keepdim=True)
-            features = (states * torch.rsqrt(variance + 1e-6)).reshape(1, n_tokens.value, 188160)
+            native_states = torch.from_numpy(states).to(dtype=torch.bfloat16)
+            # Official LTX V2 input layout is [B,T,D,L], not [B,T,L,D].
+            hidden = native_states.permute(0, 2, 1).unsqueeze(0).contiguous()
+            variance = torch.mean(hidden ** 2, dim=2, keepdim=True)
+            features = (hidden * torch.rsqrt(variance + 1e-6)).reshape(1, n_tokens.value, 188160)
             batch, tokens = 1, n_tokens.value
+            del native_states, hidden, variance
             del raw, states, variance
             feature_source = "actual_gemma"
         finally:
@@ -2035,16 +2038,26 @@ def _test_beta_gemma_v2_capture(model_path: Path) -> dict:
         del captured
         if not np.isfinite(states_np).all():
             raise ValueError("Gemma hidden states contain NaN or Inf")
-        states = torch.from_numpy(states_np).to(dtype=torch.bfloat16)
-        # V2: RMS-normalize each token/layer across the 3840-wide hidden dimension,
-        # then concatenate the 49 layer vectors in layer order.
-        states = states.permute(0, 1, 2).contiguous()
-        variance = torch.mean(states ** 2, dim=-1, keepdim=True)
-        normalized = states * torch.rsqrt(variance + 1e-6)
+        native_states = torch.from_numpy(states_np).to(dtype=torch.bfloat16)
+        # Native [T,L,D] must be reordered to the official V2 [B,T,D,L].
+        # Normalize over D=3840, then flatten D followed by L.
+        hidden = native_states.permute(0, 2, 1).unsqueeze(0).contiguous()
+        variance = torch.mean(hidden ** 2, dim=2, keepdim=True)
+        normalized = hidden * torch.rsqrt(variance + 1e-6)
         features = normalized.reshape(1, n_tokens.value, 188160)
+        # Independent reference: normalize each captured layer, stack layers
+        # on the final axis, and flatten [D,L] in the official projection order.
+        reference_layers = []
+        for layer_index in range(n_layers.value):
+            layer = native_states[:, layer_index, :]
+            layer_variance = torch.mean(layer ** 2, dim=-1, keepdim=True)
+            reference_layers.append(layer * torch.rsqrt(layer_variance + 1e-6))
+        reference = torch.stack(reference_layers, dim=-1).reshape(1, n_tokens.value, 188160)
+        layout_parity_ok = bool(torch.equal(features, reference))
         feature_ok = (
             tuple(features.shape) == (1, len(tokens), 188160)
             and bool(torch.isfinite(features).all().item())
+            and layout_parity_ok
         )
         report = {
             "prompt_tokens": len(tokens),
@@ -2055,6 +2068,9 @@ def _test_beta_gemma_v2_capture(model_path: Path) -> dict:
             "capture_finite": True,
             "v2_feature_finite": bool(torch.isfinite(features).all().item()),
             "v2_feature_preparation_ok": feature_ok,
+            "v2_input_layout": "[B,T,3840,49]",
+            "v2_flatten_order": "hidden_dimension_then_layer",
+            "v2_layout_reference_match": layout_parity_ok,
             "memory_mode": "Actual Gemma GGUF inference; 15 GPU layers; mmap; CPU BF16 V2 feature preparation; no projection/connector weights loaded",
             "scope": "Run a short real Gemma prompt, capture all 49 native hidden layers, and validate per-layer/token RMS normalization and 188160-wide V2 feature assembly. Aggregate projections and connector stacks are intentionally excluded.",
         }
