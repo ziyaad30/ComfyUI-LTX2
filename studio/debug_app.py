@@ -392,7 +392,7 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
     except ImportError as exc:
         raise RuntimeError(f"Required diagnostic dependency is unavailable: {exc.name}") from exc
 
-    runtime_path = Path(__file__).parent / "standalone_runtime" / "embeddings_connector.py"
+    runtime_path = Path(__file__).parent / "beta_runtime" / "embeddings_connector.py"
     if not runtime_path.is_file():
         raise FileNotFoundError(f"Standalone connector module not found: {runtime_path}")
     spec = importlib.util.spec_from_file_location("ltx23_runtime_connector_diagnostic", runtime_path)
@@ -421,14 +421,6 @@ def _compare_gguf_runtime_compatibility(path: Path) -> dict:
             dtype=torch.float16,
             device=torch.device("meta"),
         )
-        # Diagnostic-only gated-attention layer, matching ComfyUI's documented
-        # Linear(query_dim, heads, bias=True) state schema.
-        for block in module.transformer_1d_blocks:
-            block.attn1.to_gate_logits = torch.nn.Linear(
-                cfg["width"], cfg["heads"], bias=True,
-                dtype=torch.float16, device=torch.device("meta"),
-            )
-
         runtime_state = {
             key: [int(v) for v in tensor.shape]
             for key, tensor in module.state_dict().items()
