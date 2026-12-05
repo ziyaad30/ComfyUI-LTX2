@@ -11,7 +11,7 @@ import time
 import numpy as np
 import torch
 import torch.nn.functional as F
-from .quant_linear import LTX2DenseLinear, LTX2PackedKQuantLinear
+from .gemma_cache_quant_linear import LTX2DenseLinear, LTX2PackedKQuantLinear
 from .studio.standalone_runtime.runtime_model import LTX2NativeRuntime
 VIDEO_DIM=4096
 AUDIO_DIM=2048
