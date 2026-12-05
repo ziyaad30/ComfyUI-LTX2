@@ -306,6 +306,130 @@ class SinglePoolPrefetch:
         return {"block": block, "batch": batch, "index": block_index}
 
 
+def _prefetch_worker(self, block_index):
+    started = time.perf_counter()
+    try:
+        if self.cancel_event.is_set():
+            return
+        item = self._stage_block(block_index)
+        self.prefetched = item
+        self.metrics["blocks_prefetched"] += 1
+        self.metrics["host_prefetch_bytes"] += item["batch"].staged_bytes
+    except Exception as exc:
+        self.prefetch_error = exc
+    finally:
+        self.metrics["host_prefetch_seconds"] += time.perf_counter() - started
+
+def _start_prefetch(self, block_index):
+    if self.cancel_event.is_set() or block_index >= 48:
+        return
+    # The previous block's H2D copies must have finished before the single
+    # pinned host buffer set can be reused for the next block.
+    if self.transfer_ready is not None and not self.transfer_ready.query():
+        self.transfer_ready.synchronize()
+    self.prefetched = None
+    self.prefetch_error = None
+    self.prefetch_thread = threading.Thread(
+        target=self._prefetch_worker,
+        args=(block_index,),
+        daemon=True,
+        name=f"ltx-block-host-prefetch-{block_index}",
+    )
+    self.prefetch_thread.start()
+
+def _activate(self, item):
+    torch = self.torch
+    batch = item["batch"]
+    with torch.cuda.stream(self.transfer_stream):
+        if self.compute_done is not None:
+            self.transfer_stream.wait_event(self.compute_done)
+        started = torch.cuda.Event(enable_timing=True)
+        finished = torch.cuda.Event(enable_timing=True)
+        started.record(self.transfer_stream)
+        for target, pinned in batch.copies:
+            target.copy_(pinned, non_blocking=True)
+        finished.record(self.transfer_stream)
+        ready = torch.cuda.Event()
+        ready.record(self.transfer_stream)
+    torch.cuda.current_stream().wait_event(ready)
+    self.transfer_ready = ready
+    self.transfer_events.append((started, finished))
+    # Keep pinned references alive until the DMA event completes.
+    item["transfer_start"] = started
+    item["transfer_end"] = finished
+    item["ready"] = ready
+    return item
+
+def make_block(self, reader, block_index, pool):
+    if block_index == 0:
+        item = self._stage_block(block_index)
+    else:
+        thread = self.prefetch_thread
+        if thread is None:
+            raise RuntimeError(f"No host prefetch was scheduled for block {block_index}.")
+        ready_before_use = not thread.is_alive()
+        thread.join()
+        if ready_before_use:
+            self.metrics["blocks_ready_before_use"] += 1
+        else:
+            self.metrics["blocks_waited_for_host_prefetch"] += 1
+        if self.prefetch_error is not None:
+            raise RuntimeError(f"Host prefetch failed: {self.prefetch_error}") from self.prefetch_error
+        item = self.prefetched
+        if item is None or item["index"] != block_index:
+            raise RuntimeError(f"Host prefetch returned the wrong block for {block_index}.")
+    item = self._activate(item)
+    block = item["block"]
+    original_forward = block.forward
+
+    def forward_with_prefetch(*args, **kwargs):
+        output = original_forward(*args, **kwargs)
+        self.compute_done = self.torch.cuda.Event()
+        self.compute_done.record(self.torch.cuda.current_stream())
+        self._start_prefetch(block_index + 1)
+        return output
+
+    block.forward = forward_with_prefetch
+    return block
+
+def release(self):
+    if self._released:
+        return
+    self._released = True
+    if self.prefetch_thread is not None:
+        self.prefetch_thread.join()
+    try:
+        self.transfer_stream.synchronize()
+        self.torch.cuda.synchronize()
+    except Exception:
+        pass
+    self.prefetched = None
+    self.host_slots.clear()
+    self.base_pool.release()
+
+def report_metrics(self):
+    transfer_ms = 0.0
+    for started, finished in self.transfer_events:
+        try:
+            transfer_ms += float(started.elapsed_time(finished))
+        except Exception:
+            pass
+    ready_total = self.metrics["blocks_ready_before_use"] + self.metrics["blocks_waited_for_host_prefetch"]
+    return {
+        **self.metrics,
+        "h2d_transfer_ms_total": round(transfer_ms, 1),
+        "host_prefetch_ready_before_use_percent": round(
+            100.0 * self.metrics["blocks_ready_before_use"] / max(1, ready_total), 1
+        ),
+        "gpu_staging_pool_mb": round(self.base_pool.reserved_bytes / (1024 * 1024), 1),
+        "pinned_host_pool_mb": round(self.host_pinned_bytes / (1024 * 1024), 1),
+        "gpu_staging_pool_count": 1,
+        "pinned_host_buffer_sets": 1,
+        "pinned_host_limit_mb": self.MAX_PINNED_BYTES // (1024 * 1024),
+        "transfer_stream": "dedicated CUDA stream; waits for active block before reusing the single GPU pool",
+    }
+
+
 def validate_host_prefetch_buffer() -> dict[str, Any]:
     """Fast CPU-only regression test for pinned-buffer writes from a worker thread."""
     import torch
@@ -338,128 +462,6 @@ def validate_host_prefetch_buffer() -> dict[str, Any]:
         "production_files_modified": False,
     }
 
-    def _prefetch_worker(self, block_index):
-        started = time.perf_counter()
-        try:
-            if self.cancel_event.is_set():
-                return
-            item = self._stage_block(block_index)
-            self.prefetched = item
-            self.metrics["blocks_prefetched"] += 1
-            self.metrics["host_prefetch_bytes"] += item["batch"].staged_bytes
-        except Exception as exc:
-            self.prefetch_error = exc
-        finally:
-            self.metrics["host_prefetch_seconds"] += time.perf_counter() - started
-
-    def _start_prefetch(self, block_index):
-        if self.cancel_event.is_set() or block_index >= 48:
-            return
-        # The previous block's H2D copies must have finished before the single
-        # pinned host buffer set can be reused for the next block.
-        if self.transfer_ready is not None and not self.transfer_ready.query():
-            self.transfer_ready.synchronize()
-        self.prefetched = None
-        self.prefetch_error = None
-        self.prefetch_thread = threading.Thread(
-            target=self._prefetch_worker,
-            args=(block_index,),
-            daemon=True,
-            name=f"ltx-block-host-prefetch-{block_index}",
-        )
-        self.prefetch_thread.start()
-
-    def _activate(self, item):
-        torch = self.torch
-        batch = item["batch"]
-        with torch.cuda.stream(self.transfer_stream):
-            if self.compute_done is not None:
-                self.transfer_stream.wait_event(self.compute_done)
-            started = torch.cuda.Event(enable_timing=True)
-            finished = torch.cuda.Event(enable_timing=True)
-            started.record(self.transfer_stream)
-            for target, pinned in batch.copies:
-                target.copy_(pinned, non_blocking=True)
-            finished.record(self.transfer_stream)
-            ready = torch.cuda.Event()
-            ready.record(self.transfer_stream)
-        torch.cuda.current_stream().wait_event(ready)
-        self.transfer_ready = ready
-        self.transfer_events.append((started, finished))
-        # Keep pinned references alive until the DMA event completes.
-        item["transfer_start"] = started
-        item["transfer_end"] = finished
-        item["ready"] = ready
-        return item
-
-    def make_block(self, reader, block_index, pool):
-        if block_index == 0:
-            item = self._stage_block(block_index)
-        else:
-            thread = self.prefetch_thread
-            if thread is None:
-                raise RuntimeError(f"No host prefetch was scheduled for block {block_index}.")
-            ready_before_use = not thread.is_alive()
-            thread.join()
-            if ready_before_use:
-                self.metrics["blocks_ready_before_use"] += 1
-            else:
-                self.metrics["blocks_waited_for_host_prefetch"] += 1
-            if self.prefetch_error is not None:
-                raise RuntimeError(f"Host prefetch failed: {self.prefetch_error}") from self.prefetch_error
-            item = self.prefetched
-            if item is None or item["index"] != block_index:
-                raise RuntimeError(f"Host prefetch returned the wrong block for {block_index}.")
-        item = self._activate(item)
-        block = item["block"]
-        original_forward = block.forward
-
-        def forward_with_prefetch(*args, **kwargs):
-            output = original_forward(*args, **kwargs)
-            self.compute_done = self.torch.cuda.Event()
-            self.compute_done.record(self.torch.cuda.current_stream())
-            self._start_prefetch(block_index + 1)
-            return output
-
-        block.forward = forward_with_prefetch
-        return block
-
-    def release(self):
-        if self._released:
-            return
-        self._released = True
-        if self.prefetch_thread is not None:
-            self.prefetch_thread.join()
-        try:
-            self.transfer_stream.synchronize()
-            self.torch.cuda.synchronize()
-        except Exception:
-            pass
-        self.prefetched = None
-        self.host_slots.clear()
-        self.base_pool.release()
-
-    def report_metrics(self):
-        transfer_ms = 0.0
-        for started, finished in self.transfer_events:
-            try:
-                transfer_ms += float(started.elapsed_time(finished))
-            except Exception:
-                pass
-        ready_total = self.metrics["blocks_ready_before_use"] + self.metrics["blocks_waited_for_host_prefetch"]
-        return {
-            **self.metrics,
-            "h2d_transfer_ms_total": round(transfer_ms, 1),
-            "host_prefetch_ready_before_use_percent": round(
-                100.0 * self.metrics["blocks_ready_before_use"] / max(1, ready_total), 1
-            ),
-            "gpu_staging_pool_mb": round(self.base_pool.reserved_bytes / (1024 * 1024), 1),
-            "pinned_host_pool_mb": round(self.host_pinned_bytes / (1024 * 1024), 1),
-            "gpu_staging_pool_count": 1,
-            "pinned_host_buffer_sets": 1,
-            "pinned_host_limit_mb": self.MAX_PINNED_BYTES // (1024 * 1024),
-            "transfer_stream": "dedicated CUDA stream; waits for active block before reusing the single GPU pool",
-        }
 
 def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
     import gc
