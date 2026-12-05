@@ -40,7 +40,7 @@ PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LTX-2.3 Block Prefetch Test</title>
+<title>LTX-2.3 Transformer Profile</title>
 <style>
 :root{color-scheme:dark;font-family:Segoe UI,Arial,sans-serif;background:#101319;color:#e8edf5}
 body{margin:0;padding:26px 16px}.wrap{max-width:850px;margin:auto}
@@ -57,14 +57,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:14px;
 </style>
 </head>
 <body><main class="wrap">
-<h1>LTX-2.3 · Block Prefetch Benchmark</h1>
-<p class="sub">Runs the debug-only single-GPU-pool asynchronous host-prefetch path by itself. It does not repeat the sequential baseline and does not modify the production/Beta sampler.</p>
+<h1>LTX-2.3 · Transformer Step Profiler</h1>
+<p class="sub">Profiles one real transformer denoising step using the configured distilled GGUF and dummy AV inputs. No Gemma or VAE is loaded. No prefetch benchmark, sequential comparison, or output files.</p>
 <section class="panel">
 <strong>Workload</strong>
-<p class="note">Dummy 640 × 360 (16:9) video · 3.00 seconds · 24 FPS · 73 frames · edge-padded to 640 × 384 for VAE alignment · latent grid 20 × 12 (240 tokens) · 4 sampling steps · 48 transformer blocks per step. This is close to the 225-token 480 × 480 workload. Dummy AV conditioning is used; the actual distilled GGUF supplies the block weights. Gemma and both VAEs are not loaded.</p>
-<p class="note">This is a prefetch-only benchmark; the sequential baseline is not rerun. The prefetch path uses one reusable GPU staging pool and one bounded (maximum 256 MiB) pinned host buffer set. It reads the next block into pinned RAM on a worker thread while the current block computes, then transfers into the single GPU pool after the current block finishes. It does not change transformer math.</p>
+<p class="note">640 × 360 (16:9), edge-aligned to 640 × 384 · latent grid 20 × 12 (240 video tokens) · 3 seconds · 24 FPS · 1024 context tokens · exactly 1 denoising step · 48 transformer blocks. This approximates the previous 480 × 480 test (225 video tokens).</p>
+<p class="note">Measures each block's CPU weight-staging time, CUDA staging-copy time, CPU forward-dispatch time, CUDA forward time, plus the sampler's explicit CUDA synchronization wait. The production sampler is not edited.</p>
 <p class="path" id="model-path">Reading configured GGUF path…</p>
-<button id="preflight" type="button" onclick="preflightTest()">Quick preflight (no model/GPU)</button>\n<button id="run" type="button" onclick="startTest()">Run prefetch-only test</button>
+<button id="run" type="button" onclick="startTest()">Run one-step profile</button>
 <button id="stop" type="button" onclick="stopTest()" disabled>STOP TEST</button>
 </section>
 <section class="panel" aria-live="polite">
@@ -75,7 +75,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:14px;
 </section>
 <section class="panel">
 <strong>Compact report</strong>
-<pre id="report">Ready. No model has been loaded.</pre>
+<pre id="report">Ready. Ready. No model has been loaded.</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('report').textContent)">Copy all</button>
 </section>
 </main>
@@ -101,14 +101,8 @@ async function refresh(){
   try{const r=await fetch('/api/status');render(await r.json());}
   catch(e){document.getElementById('detail').textContent='Status request failed: '+String(e);}
 }
-async function preflightTest(){
-  document.getElementById('report').textContent='Running quick host-buffer preflight…';
-  const r=await fetch('/api/preflight',{method:'POST'});
-  const d=await r.json();
-  document.getElementById('report').textContent=JSON.stringify(d,null,2);
-}
 async function startTest(){
-  document.getElementById('report').textContent='Starting prefetch-only test…';
+  document.getElementById('report').textContent='Starting one-step transformer profile…';
   const r=await fetch('/api/run',{method:'POST'});
   const d=await r.json();
   if(!r.ok){document.getElementById('report').textContent=JSON.stringify(d,null,2);return;}
@@ -117,7 +111,7 @@ async function startTest(){
 }
 async function stopTest(){
   document.getElementById('stop').disabled=true;
-  document.getElementById('detail').textContent='Stop requested. Waiting for the current safe block boundary…';
+  document.getElementById('detail').textContent='Stop requested. Waiting for the next safe block boundary…';
   await fetch('/api/stop',{method:'POST'});
   await refresh();
 }
@@ -212,262 +206,78 @@ def _audio_latent_geometry(path: str, frames: int, fps: float) -> tuple[int, int
     return latent_frames, frequency_bins
 
 
-class SinglePoolPrefetch:
-    """One GPU staging pool; one bounded pinned host buffer set; CPU prefetch overlaps GPU compute."""
+class TransformerBlockProfiler:
+    """Measures block weight staging separately from transformer forward execution."""
 
-    MAX_PINNED_BYTES = 256 * 1024 * 1024
+    def __init__(self, block_type):
+        self.block_type = block_type
+        self.rows: list[dict[str, Any]] = []
 
-    class Batch:
-        def __init__(self, owner):
-            self.owner = owner
-            self.copies = []
-            self.staged_bytes = 0
-
-        def _host_slot(self, key, shape, dtype):
-            torch = self.owner.torch
-            shape = tuple(int(x) for x in shape)
-            slot = self.owner.host_slots.get(key)
-            if slot is None or tuple(slot.shape) != shape or slot.dtype != dtype:
-                # This buffer is written by the background prefetch thread.
-                # Allocate it outside inference mode so cross-thread copy_ is legal.
-                with torch.inference_mode(False):
-                    pinned = torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)
-                if torch.is_inference(pinned):
-                    raise RuntimeError(
-                        "Pinned host staging buffer was unexpectedly created as an inference tensor."
-                    )
-                size = pinned.numel() * pinned.element_size()
-                if self.owner.host_pinned_bytes + size > self.owner.MAX_PINNED_BYTES:
-                    raise MemoryError(
-                        "Pinned prefetch buffer would exceed the 256 MiB safety limit."
-                    )
-                self.owner.host_slots[key] = pinned
-                self.owner.host_pinned_bytes += size
-                return pinned
-            return slot
-
-        def dense(self, reader, name, shape, dtype=None):
-            torch = self.owner.torch
-            info, host = self.owner.base_pool._mapped_host_values(reader, name)
-            key = ".".join(name.split(".")[2:])
-            shape = tuple(int(x) for x in shape)
-            pinned = self._host_slot(key, shape, host.dtype)
-            pinned.copy_(host.reshape(shape))
-            target = self.owner.base_pool._slot(key, shape, dtype or torch.float32)
-            self.copies.append((target, pinned))
-            size = target.numel() * target.element_size()
-            self.staged_bytes += size
-            return target, size
-
-        def quantized(self, reader, name):
-            import warnings
-            import numpy as np
-            torch = self.owner.torch
-            info = reader.tensor_info(name)
-            mapped = np.asarray(reader.tensor_data(name))
-            if not mapped.flags.c_contiguous:
-                raise RuntimeError(f"{name}: mmap tensor storage is not C-contiguous")
-            raw = mapped.view(np.uint8).reshape(-1)
-            if raw.nbytes != info.nbytes:
-                raise RuntimeError(f"{name}: mmap byte view size mismatch")
-            with warnings.catch_warnings():
-                warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
-                host = torch.from_numpy(raw)
-            key = ".".join(name.split(".")[2:])
-            pinned = self._host_slot(key, (info.nbytes,), torch.uint8)
-            pinned.copy_(host)
-            target = self.owner.base_pool._slot(key, (info.nbytes,), torch.uint8)
-            self.copies.append((target, pinned))
-            self.staged_bytes += info.nbytes
-            return target, info.nbytes
-
-    def __init__(self, sampler, reader, cancel_event):
+    def __call__(self, reader, block_index, staging_pool):
         import torch
-        self.torch = torch
-        self.reader = reader
-        self.cancel_event = cancel_event
-        self.block_type = sampler.BlockSwapGGUFBlockWeights
-        self.base_pool = sampler.ReusableBlockStagingPool()
-        self.host_slots = {}
-        self.host_pinned_bytes = 0
-        self.prefetch_thread = None
-        self.prefetched = None
-        self.prefetch_error = None
-        self.compute_done = None
-        self.transfer_stream = torch.cuda.Stream(device=torch.cuda.current_device())
-        self.transfer_ready = None
-        self.transfer_events = []
-        self.metrics = {
-            "blocks_prefetched": 0,
-            "blocks_ready_before_use": 0,
-            "blocks_waited_for_host_prefetch": 0,
-            "host_prefetch_seconds": 0.0,
-            "host_prefetch_bytes": 0,
-            "h2d_transfer_ms_total": 0.0,
-        }
-        self._released = False
 
-    def _stage_block(self, block_index):
-        batch = self.Batch(self)
-        block = self.block_type(self.reader, block_index, batch)
-        return {"block": block, "batch": batch, "index": block_index}
+        row: dict[str, Any] = {"block": int(block_index)}
+        stage_start = torch.cuda.Event(enable_timing=True)
+        stage_end = torch.cuda.Event(enable_timing=True)
+        host_started = time.perf_counter()
+        stage_start.record()
+        block = self.block_type(reader, block_index, staging_pool)
+        stage_end.record()
+        row["staging_cpu_ms"] = (time.perf_counter() - host_started) * 1000.0
+        row["staging_cuda_events"] = (stage_start, stage_end)
+        row["staged_bytes"] = int(block.staged_bytes)
 
-
-    def _prefetch_worker(self, block_index):
-        started = time.perf_counter()
-        try:
-            if self.cancel_event.is_set():
-                return
-            item = self._stage_block(block_index)
-            self.prefetched = item
-            self.metrics["blocks_prefetched"] += 1
-            self.metrics["host_prefetch_bytes"] += item["batch"].staged_bytes
-        except Exception as exc:
-            self.prefetch_error = exc
-        finally:
-            self.metrics["host_prefetch_seconds"] += time.perf_counter() - started
-
-    def _start_prefetch(self, block_index):
-        if self.cancel_event.is_set() or block_index >= 48:
-            return
-        # The previous block's H2D copies must have finished before the single
-        # pinned host buffer set can be reused for the next block.
-        if self.transfer_ready is not None and not self.transfer_ready.query():
-            self.transfer_ready.synchronize()
-        self.prefetched = None
-        self.prefetch_error = None
-        self.prefetch_thread = threading.Thread(
-            target=self._prefetch_worker,
-            args=(block_index,),
-            daemon=True,
-            name=f"ltx-block-host-prefetch-{block_index}",
-        )
-        self.prefetch_thread.start()
-
-    def _activate(self, item):
-        torch = self.torch
-        batch = item["batch"]
-        with torch.cuda.stream(self.transfer_stream):
-            if self.compute_done is not None:
-                self.transfer_stream.wait_event(self.compute_done)
-            started = torch.cuda.Event(enable_timing=True)
-            finished = torch.cuda.Event(enable_timing=True)
-            started.record(self.transfer_stream)
-            for target, pinned in batch.copies:
-                target.copy_(pinned, non_blocking=True)
-            finished.record(self.transfer_stream)
-            ready = torch.cuda.Event()
-            ready.record(self.transfer_stream)
-        torch.cuda.current_stream().wait_event(ready)
-        self.transfer_ready = ready
-        self.transfer_events.append((started, finished))
-        # Keep pinned references alive until the DMA event completes.
-        item["transfer_start"] = started
-        item["transfer_end"] = finished
-        item["ready"] = ready
-        return item
-
-    def make_block(self, reader, block_index, pool):
-        if block_index == 0:
-            item = self._stage_block(block_index)
-        else:
-            thread = self.prefetch_thread
-            if thread is None:
-                raise RuntimeError(f"No host prefetch was scheduled for block {block_index}.")
-            ready_before_use = not thread.is_alive()
-            thread.join()
-            if ready_before_use:
-                self.metrics["blocks_ready_before_use"] += 1
-            else:
-                self.metrics["blocks_waited_for_host_prefetch"] += 1
-            if self.prefetch_error is not None:
-                raise RuntimeError(f"Host prefetch failed: {self.prefetch_error}") from self.prefetch_error
-            item = self.prefetched
-            if item is None or item["index"] != block_index:
-                raise RuntimeError(f"Host prefetch returned the wrong block for {block_index}.")
-        item = self._activate(item)
-        block = item["block"]
         original_forward = block.forward
 
-        def forward_with_prefetch(*args, **kwargs):
+        def measured_forward(*args, **kwargs):
+            compute_start = torch.cuda.Event(enable_timing=True)
+            compute_end = torch.cuda.Event(enable_timing=True)
+            forward_started = time.perf_counter()
+            compute_start.record()
             output = original_forward(*args, **kwargs)
-            self.compute_done = self.torch.cuda.Event()
-            self.compute_done.record(self.torch.cuda.current_stream())
-            self._start_prefetch(block_index + 1)
+            compute_end.record()
+            row["forward_cpu_ms"] = (time.perf_counter() - forward_started) * 1000.0
+            row["forward_cuda_events"] = (compute_start, compute_end)
+            self.rows.append(row)
             return output
 
-        block.forward = forward_with_prefetch
+        block.forward = measured_forward
         return block
 
-    def release(self):
-        if self._released:
-            return
-        self._released = True
-        if self.prefetch_thread is not None:
-            self.prefetch_thread.join()
-        try:
-            self.transfer_stream.synchronize()
-            self.torch.cuda.synchronize()
-        except Exception:
-            pass
-        self.prefetched = None
-        self.host_slots.clear()
-        self.base_pool.release()
+    def report(self):
+        rows = []
+        for row in sorted(self.rows, key=lambda item: item["block"]):
+            stage_start, stage_end = row["staging_cuda_events"]
+            compute_start, compute_end = row["forward_cuda_events"]
+            rows.append({
+                "block": row["block"],
+                "staging_cpu_ms": round(row["staging_cpu_ms"], 2),
+                "staging_cuda_ms": round(float(stage_start.elapsed_time(stage_end)), 2),
+                "forward_cpu_ms": round(row["forward_cpu_ms"], 2),
+                "forward_cuda_ms": round(float(compute_start.elapsed_time(compute_end)), 2),
+                "staged_mb": round(row["staged_bytes"] / (1024 * 1024), 2),
+            })
 
-    def report_metrics(self):
-        transfer_ms = 0.0
-        for started, finished in self.transfer_events:
-            try:
-                transfer_ms += float(started.elapsed_time(finished))
-            except Exception:
-                pass
-        ready_total = self.metrics["blocks_ready_before_use"] + self.metrics["blocks_waited_for_host_prefetch"]
+        def summarize(key):
+            values = [item[key] for item in rows]
+            if not values:
+                return {"total_ms": 0.0, "mean_ms": 0.0, "min_ms": 0.0, "max_ms": 0.0}
+            return {
+                "total_ms": round(sum(values), 2),
+                "mean_ms": round(sum(values) / len(values), 2),
+                "min_ms": round(min(values), 2),
+                "max_ms": round(max(values), 2),
+            }
+
         return {
-            **self.metrics,
-            "h2d_transfer_ms_total": round(transfer_ms, 1),
-            "host_prefetch_ready_before_use_percent": round(
-                100.0 * self.metrics["blocks_ready_before_use"] / max(1, ready_total), 1
-            ),
-            "gpu_staging_pool_mb": round(self.base_pool.reserved_bytes / (1024 * 1024), 1),
-            "pinned_host_pool_mb": round(self.host_pinned_bytes / (1024 * 1024), 1),
-            "gpu_staging_pool_count": 1,
-            "pinned_host_buffer_sets": 1,
-            "pinned_host_limit_mb": self.MAX_PINNED_BYTES // (1024 * 1024),
-            "transfer_stream": "dedicated CUDA stream; waits for active block before reusing the single GPU pool",
+            "blocks_profiled": len(rows),
+            "staging_cpu": summarize("staging_cpu_ms"),
+            "staging_cuda": summarize("staging_cuda_ms"),
+            "forward_cpu_dispatch": summarize("forward_cpu_ms"),
+            "forward_cuda_compute": summarize("forward_cuda_ms"),
+            "staged_weights_mb_total": round(sum(item["staged_mb"] for item in rows), 2),
+            "per_block": rows,
         }
-
-
-def validate_host_prefetch_buffer() -> dict[str, Any]:
-    """Fast CPU-only regression test for pinned-buffer writes from a worker thread."""
-    import torch
-    source = torch.arange(256, dtype=torch.float32)
-    with torch.inference_mode():
-        with torch.inference_mode(False):
-            pinned = torch.empty(source.shape, dtype=source.dtype, device="cpu", pin_memory=True)
-        if torch.is_inference(pinned):
-            raise RuntimeError("Pinned buffer is an inference tensor.")
-    errors: list[str] = []
-    def copy_on_worker():
-        try:
-            pinned.copy_(source)
-        except Exception as exc:
-            errors.append(f"{type(exc).__name__}: {exc}")
-    thread = threading.Thread(target=copy_on_worker, daemon=True)
-    thread.start()
-    thread.join()
-    if errors:
-        raise RuntimeError(errors[0])
-    if not torch.equal(pinned, source):
-        raise RuntimeError("Worker-thread pinned-buffer copy produced incorrect values.")
-    return {
-        "test_id": "LTX23-PREFETCH-HOST-BUFFER-001",
-        "result": "PASS",
-        "inference_tensor": bool(torch.is_inference(pinned)),
-        "worker_thread_copy": True,
-        "values_match": True,
-        "disk_writes": 0,
-        "production_files_modified": False,
-    }
 
 
 def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
@@ -475,7 +285,7 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
     import torch
 
     if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable. This test has no CPU fallback.")
+        raise RuntimeError("CUDA is unavailable. This profiler has no CPU fallback.")
     gguf_path = Path(settings["gguf_path"]).expanduser()
     audio_vae_path = Path(settings["audio_vae_path"]).expanduser()
     if not gguf_path.is_file():
@@ -485,45 +295,48 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
 
     sampler, gguf_module, runtime_module = _load_private_modules()
     handle = None
-    controller = None
-    original_pool_type = sampler.ReusableBlockStagingPool
+    profiler = None
     original_block_type = sampler.BlockSwapGGUFBlockWeights
-    reference_seconds = 2064.0
+    original_cuda_synchronize = torch.cuda.synchronize
+    sync_metrics = {"calls": 0, "wait_ms": 0.0}
     report: dict[str, Any] = {
-        "test_id": "LTX23-BLOCK-PREFETCH-ONLY-001",
+        "test_id": "LTX23-TRANSFORMER-PROFILE-001",
         "result": "RUNNING",
-        "mode": "prefetch_only",
-        "sequential_rerun": False,
-        "comparison_reference": {
-            "sequential_seconds": reference_seconds,
-            "sequential_hms": "00:34:24",
-            "source": "Previously measured 4-step sequential baseline (4 × 00:08:36); not rerun.",
-        },
+        "profile_scope": "one denoising step; 48 streamed transformer blocks",
         "workload": {
             "video_resolution": "640x360 (16:9)",
             "vae_aligned_canvas": "640x384 (edge padding only)",
             "video_latent_grid": [20, 12],
             "video_tokens": 240,
-            "comparison_reference": "480x480 = 225 video tokens; 640x360 padded to 640x384 = 240 video tokens",
+            "comparison_reference": "480x480 = 225 video tokens",
             "duration_seconds": 3.0,
             "fps": 24,
             "frames": 73,
             "video_latent_shape": [1, 128, 10, 12, 20],
-            "steps": 4,
-            "blocks_per_run": 192,
+            "context_tokens": 1024,
+            "steps": 1,
+            "blocks": 48,
         },
         "disk_writes": 0,
         "production_files_modified": False,
     }
     try:
-        update_state(stage="Mapping checkpoint", percent=1, detail="Opening the configured distilled GGUF; no model weights are copied yet.")
+        update_state(
+            stage="Mapping checkpoint",
+            percent=1,
+            detail="Opening the configured distilled GGUF; no model weights copied yet.",
+        )
         handle = gguf_module.LTX23GGUFHandle(str(gguf_path))
         schema = sampler.validate_checkpoint_schema(handle)
         audio_time, audio_frequency = _audio_latent_geometry(str(audio_vae_path), 73, 24.0)
         report["checkpoint_blocks_validated"] = int(schema["blocks_ok"])
         report["audio_latent_shape"] = [1, 8, audio_time, audio_frequency]
 
-        update_state(stage="Preparing prefetch-only workload", percent=3, detail="Creating CPU dummy AV latents and 1024-token dummy conditioning.")
+        update_state(
+            stage="Preparing one-step profile",
+            percent=3,
+            detail="Creating dummy AV latents and 1024-token conditioning. Gemma and VAEs remain unloaded.",
+        )
         video_template = {
             "samples": torch.zeros((1, 128, 10, 12, 20), dtype=torch.float32, device="cpu"),
             "downscale_ratio_spacial": 32,
@@ -536,24 +349,40 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
         attention_mask = torch.ones((1, 1024), dtype=torch.bool, device="cpu")
         positive = [(context, {"attention_mask": attention_mask})]
         runtime_model = runtime_module.LTX2RuntimeModel(trim_interval_blocks=15)
-        native_model = runtime_module.LTX2NativeRuntime(runtime_model, handle, "Debug-only prefetch-only benchmark")
+        native_model = runtime_module.LTX2NativeRuntime(
+            runtime_model, handle, "Debug-only one-step transformer profiler"
+        )
 
-        controller = SinglePoolPrefetch(sampler, handle, cancel_event)
-        sampler.ReusableBlockStagingPool = lambda: controller
-        sampler.BlockSwapGGUFBlockWeights = controller.make_block
+        profiler = TransformerBlockProfiler(original_block_type)
+        sampler.BlockSwapGGUFBlockWeights = profiler
+
+        def measured_synchronize(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return original_cuda_synchronize(*args, **kwargs)
+            finally:
+                sync_metrics["calls"] += 1
+                sync_metrics["wait_ms"] += (time.perf_counter() - started) * 1000.0
+
+        torch.cuda.synchronize = measured_synchronize
 
         def progress(event):
-            pct = 3.0 + (float(event.get("percent", 0.0)) / 100.0) * 94.0
+            pct = 3.0 + (float(event.get("percent", 0.0)) * 0.94)
             update_state(
-                stage=f"Prefetch only · step {event.get('step', '—')} · block {event.get('block', '—')}",
+                stage=f"One-step profile · block {event.get('block', '—')}",
                 percent=round(pct, 1),
-                detail=str(event.get("label", "Processing transformer blocks with asynchronous host prefetch")),
+                detail=str(event.get("label", "Profiling block staging and transformer compute")),
             )
 
         if cancel_event.is_set():
-            raise sampler.LTX2GenerationCancelled("Stopped before prefetch run.")
-        update_state(status="running", stage="Prefetch only", percent=3, detail="Running 4 steps with single-pool asynchronous host prefetch. No sequential pass will run.")
-        torch.cuda.synchronize()
+            raise sampler.LTX2GenerationCancelled("Stopped before profile run.")
+        update_state(
+            status="running",
+            stage="One-step transformer profile",
+            percent=3,
+            detail="Running exactly one denoising step across 48 transformer blocks.",
+        )
+        original_cuda_synchronize()
         torch.cuda.reset_peak_memory_stats()
         started = time.perf_counter()
         output = sampler.sample_block_swap(
@@ -567,48 +396,61 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
             working_set_trim_interval=15,
             cancel_event=cancel_event,
             progress_callback=progress,
-            steps=4,
+            steps=1,
         )
-        torch.cuda.synchronize()
+        original_cuda_synchronize()
         elapsed = time.perf_counter() - started
         peak_mb = torch.cuda.max_memory_allocated() / (1024 * 1024)
-        video_output = output[0]["samples"]
-        audio_output = output[1]["samples"]
-        finite_output = bool(torch.isfinite(video_output).all().item() and torch.isfinite(audio_output).all().item())
-        output_shapes = {"video": list(video_output.shape), "audio": list(audio_output.shape)}
-        del output, video_output, audio_output
+        finite_output = bool(
+            torch.isfinite(output[0]["samples"]).all().item()
+            and torch.isfinite(output[1]["samples"]).all().item()
+        )
+        output_shapes = {
+            "video": list(output[0]["samples"].shape),
+            "audio": list(output[1]["samples"].shape),
+        }
+        del output
 
-        prefetch_metrics = controller.report_metrics()
-        controller.release()
-        controller = None
-        speed_change = (reference_seconds - elapsed) / reference_seconds * 100.0
+        block_report = profiler.report()
+        stage_gpu = block_report["staging_cuda"]["total_ms"]
+        compute_gpu = block_report["forward_cuda_compute"]["total_ms"]
+        measured_gpu_total = stage_gpu + compute_gpu
         report.update({
-            "result": "PREFETCH_ONLY_COMPLETE" if finite_output else "FAIL",
-            "prefetch": {
-                "elapsed_seconds": round(elapsed, 2),
-                "peak_cuda_allocated_mb": round(peak_mb, 1),
-                **prefetch_metrics,
+            "result": "PASS" if finite_output and block_report["blocks_profiled"] == 48 else "FAIL",
+            "elapsed_seconds": round(elapsed, 2),
+            "peak_cuda_allocated_mb": round(peak_mb, 1),
+            "cuda_synchronization": {
+                "calls": sync_metrics["calls"],
+                "host_wait_ms": round(sync_metrics["wait_ms"], 2),
+            },
+            "block_timing": block_report,
+            "gpu_time_split": {
+                "staging_cuda_ms": round(stage_gpu, 2),
+                "transformer_forward_cuda_ms": round(compute_gpu, 2),
+                "measured_total_cuda_ms": round(measured_gpu_total, 2),
+                "forward_share_percent": round(100.0 * compute_gpu / max(1.0, measured_gpu_total), 1),
             },
             "output_shapes": output_shapes,
             "outputs_finite": finite_output,
-            "numerical_parity_checked": False,
-            "prefetch_vs_previous_sequential_percent": round(speed_change, 1),
-            "faster_than_previous_sequential_reference": elapsed < reference_seconds,
+            "disk_writes": 0,
+            "production_files_modified": False,
             "total_seconds": round(elapsed, 2),
         })
         update_state(
             status="completed",
-            stage="Prefetch-only test completed",
+            stage="One-step profile completed",
             percent=100,
-            detail=f"Prefetch run: {elapsed:.1f}s. Previous sequential reference: {reference_seconds:.0f}s. Numerical parity was not tested.",
+            detail=(
+                f"48 blocks profiled. CUDA forward {compute_gpu / 1000:.1f}s; "
+                f"CUDA staging {stage_gpu / 1000:.1f}s; explicit sync wait "
+                f"{sync_metrics['wait_ms'] / 1000:.1f}s."
+            ),
             report=report,
         )
         return report
     finally:
-        sampler.ReusableBlockStagingPool = original_pool_type
         sampler.BlockSwapGGUFBlockWeights = original_block_type
-        if controller is not None:
-            controller.release()
+        torch.cuda.synchronize = original_cuda_synchronize
         if handle is not None:
             close = getattr(handle, "close", None)
             if callable(close):
@@ -618,7 +460,7 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
                     pass
         gc.collect()
         try:
-            torch.cuda.synchronize()
+            original_cuda_synchronize()
             torch.cuda.empty_cache()
         except Exception:
             pass
@@ -636,7 +478,7 @@ def worker(cancel_event: threading.Event):
     except Exception as exc:
         cancelled = "CANCELLED" in str(exc) or type(exc).__name__ == "LTX2GenerationCancelled"
         report = {
-            "test_id": "LTX23-BLOCK-PREFETCH-ONLY-001",
+            "test_id": "LTX23-TRANSFORMER-PROFILE-001",
             "result": "ABORTED" if cancelled else "ERROR",
             "error": "Test stopped at a safe block boundary." if cancelled else f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 2),
@@ -656,20 +498,6 @@ def index():
     return render_template_string(PAGE)
 
 
-@app.post("/api/preflight")
-def api_preflight():
-    try:
-        return jsonify(validate_host_prefetch_buffer())
-    except Exception as exc:
-        return jsonify({
-            "test_id": "LTX23-PREFETCH-HOST-BUFFER-001",
-            "result": "ERROR",
-            "error": f"{type(exc).__name__}: {exc}",
-            "disk_writes": 0,
-            "production_files_modified": False,
-        }), 500
-
-
 @app.get("/api/status")
 def api_status():
     return jsonify(read_state())
@@ -687,7 +515,7 @@ def api_run():
             "_started_at": time.perf_counter(),
             "status": "starting",
             "stage": "Starting",
-            "detail": "Preparing the isolated block benchmark.",
+            "detail": "Preparing the isolated one-step transformer profile.",
             "percent": 0,
             "elapsed_seconds": 0.0,
             "report": None,
@@ -696,7 +524,7 @@ def api_run():
             target=worker,
             args=(CANCEL_EVENT,),
             daemon=True,
-            name="ltx23-debug-block-prefetch",
+            name="ltx23-transformer-profile",
         )
         WORKER.start()
     return jsonify({"started": True})
@@ -711,7 +539,7 @@ def api_stop():
         event.set()
         STATE["status"] = "stopping"
         STATE["stage"] = "Stop requested"
-        STATE["detail"] = "Waiting for the current safe block boundary and releasing CUDA staging buffers."
+        STATE["detail"] = "Waiting for the next safe transformer-block boundary."
     return jsonify({"stopping": True})
 
 
