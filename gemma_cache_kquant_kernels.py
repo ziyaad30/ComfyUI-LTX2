@@ -281,7 +281,7 @@ def _fused_kquant_linear(packed_weights, input_matrix, output_matrix, rows, colu
     # Reuse each decoded quantized weight block across multiple token vectors.
     # The previous batch kernel launched one program per output-row/token pair,
     # repeatedly decoding and loading identical weights for every token.
-    if token_count >= 4:
+    if token_count >= 16:
         return _fused_kquant_tiled_linear(
             packed_weights, input_matrix, output_matrix, rows, columns,
             blocks_per_row, quant_kind, block_bytes, tile_tokens=4,
