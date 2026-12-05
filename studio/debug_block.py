@@ -228,7 +228,14 @@ class SinglePoolPrefetch:
             shape = tuple(int(x) for x in shape)
             slot = self.owner.host_slots.get(key)
             if slot is None or tuple(slot.shape) != shape or slot.dtype != dtype:
-                # This buffer is written by the background prefetch thread. Allocate it\n                # outside inference mode so cross-thread copy_ is always legal.\n                with torch.inference_mode(False):\n                    pinned = torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)\n                if torch.is_inference(pinned):\n                    raise RuntimeError("Pinned host staging buffer was unexpectedly created as an inference tensor.")
+                # This buffer is written by the background prefetch thread.
+                # Allocate it outside inference mode so cross-thread copy_ is legal.
+                with torch.inference_mode(False):
+                    pinned = torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)
+                if torch.is_inference(pinned):
+                    raise RuntimeError(
+                        "Pinned host staging buffer was unexpectedly created as an inference tensor."
+                    )
                 size = pinned.numel() * pinned.element_size()
                 if self.owner.host_pinned_bytes + size > self.owner.MAX_PINNED_BYTES:
                     raise MemoryError(
