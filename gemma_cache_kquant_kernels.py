@@ -278,13 +278,13 @@ def _fused_kquant_linear(packed_weights, input_matrix, output_matrix, rows, colu
     token_count = int(input_matrix.shape[0])
     if token_count < 1:
         raise ValueError("At least one token vector is required.")
-    # Reuse each decoded quantized weight block across multiple token vectors.
-    # The previous batch kernel launched one program per output-row/token pair,
-    # repeatedly decoding and loading identical weights for every token.
+    # Tile eight token vectors so each decoded quantized weight block is
+    # reused across more rows. Five real Q3_K video/audio projections passed
+    # parity and were faster than both tile-4 and the original batch kernel.
     if token_count >= 16:
         return _fused_kquant_tiled_linear(
             packed_weights, input_matrix, output_matrix, rows, columns,
-            blocks_per_row, quant_kind, block_bytes, tile_tokens=4,
+            blocks_per_row, quant_kind, block_bytes, tile_tokens=8,
         )
     _LTX2_FUSED_KQUANT_BATCH_KERNEL[(rows, token_count)](
         packed_weights, input_matrix, output_matrix, columns, blocks_per_row,
