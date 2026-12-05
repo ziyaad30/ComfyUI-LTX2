@@ -65,6 +65,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:14px;
 <p class="note">Measures each block's CPU weight-staging time, CUDA staging-copy time, CPU forward-dispatch time, CUDA forward time, plus the sampler's explicit CUDA synchronization wait. The production sampler is not edited.</p>
 <p class="path" id="model-path">Reading configured GGUF path…</p>
 <button id="run" type="button" onclick="startTest()">Run one-step profile</button>
+<button id="tune" type="button" onclick="startTune()">Run kernel-only tuning</button>
 <button id="stop" type="button" onclick="stopTest()" disabled>STOP TEST</button>
 </section>
 <section class="panel" aria-live="polite">
@@ -94,6 +95,7 @@ function render(s){
   if(s.report) document.getElementById('report').textContent=JSON.stringify(s.report,null,2);
   const active=['starting','running','stopping'].includes(s.status);
   document.getElementById('run').disabled=active;
+  document.getElementById('tune').disabled=active;
   document.getElementById('stop').disabled=!active;
   if(!active&&poller){clearInterval(poller);poller=null;}
 }
@@ -104,6 +106,14 @@ async function refresh(){
 async function startTest(){
   document.getElementById('report').textContent='Starting one-step transformer profile…';
   const r=await fetch('/api/run',{method:'POST'});
+  const d=await r.json();
+  if(!r.ok){document.getElementById('report').textContent=JSON.stringify(d,null,2);return;}
+  await refresh();
+  if(!poller)poller=setInterval(refresh,500);
+}
+async function startTune(){
+  document.getElementById('report').textContent='Starting kernel-only tuning; no transformer step will run…';
+  const r=await fetch('/api/tune',{method:'POST'});
   const d=await r.json();
   if(!r.ok){document.getElementById('report').textContent=JSON.stringify(d,null,2);return;}
   await refresh();
@@ -367,6 +377,215 @@ def _kquant_tiled_preflight(handle: Any) -> dict[str, Any]:
     }
 
 
+
+def run_kernel_tuning(settings: dict[str, str], cancel_event: threading.Event):
+    """Benchmark K-quant Triton launch configurations only; never runs transformer blocks."""
+    import statistics
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is unavailable. This test has no CPU fallback.")
+    gguf_path = Path(settings["gguf_path"]).expanduser()
+    if not gguf_path.is_file():
+        raise FileNotFoundError(f"GGUF checkpoint not found: {gguf_path}")
+
+    sampler, gguf_module, _runtime = _load_private_modules()
+    del sampler, _runtime
+    handle = None
+    report: dict[str, Any] = {
+        "test_id": "LTX23-KQUANT-TUNING-001",
+        "result": "RUNNING",
+        "scope": "single real GGUF matrix; Triton kernel microbenchmark only",
+        "disk_writes": 0,
+        "production_files_modified": False,
+    }
+    try:
+        update_state(stage="Mapping GGUF", percent=2,
+                     detail="Opening the configured GGUF and locating one real block-0 K-quant matrix.")
+        handle = gguf_module.LTX23GGUFHandle(str(gguf_path))
+        candidates = [
+            ("transformer_blocks.0.attn2.to_k.weight", "Q3_K"),
+            ("transformer_blocks.0.attn2.to_k.weight", "Q5_K"),
+        ]
+        selected = None
+        for name, label in candidates:
+            try:
+                info = handle.tensor_info(name)
+            except Exception:
+                continue
+            if info.ggml_type == label:
+                selected = (name, label, info)
+                break
+        if selected is None:
+            raise RuntimeError("No supported Q3_K/Q5_K block-0 attention K matrix found.")
+        name, label, info = selected
+        linear_module = importlib.import_module(
+            "_ltx2_studio_gemma_cache_core.gemma_cache_quant_linear"
+        )
+        kernel_module = importlib.import_module(
+            "_ltx2_studio_gemma_cache_core.gemma_cache_kquant_kernels"
+        )
+        layer = linear_module.LTX2PackedKQuantLinear.from_handle(handle, name, device="cuda")
+        in_features, out_features = map(int, info.shape)
+        token_count = 1024
+        torch.manual_seed(12345)
+        inputs = torch.randn((token_count, in_features), device="cuda", dtype=torch.float32)
+        baseline = torch.empty((token_count, out_features), device="cuda", dtype=torch.float32)
+        candidate_output = torch.empty_like(baseline)
+        batch_kernel = kernel_module._LTX2_FUSED_KQUANT_BATCH_KERNEL
+        tiled_kernel = kernel_module._LTX2_FUSED_KQUANT_TILED_KERNEL
+        if batch_kernel is None or tiled_kernel is None:
+            raise RuntimeError("Required Triton K-quant kernels are unavailable.")
+        blocks_per_row = in_features // 256
+
+        def check_cancel():
+            if cancel_event.is_set():
+                raise RuntimeError("CANCELLED: stopped between kernel configurations.")
+
+        def run_batch():
+            batch_kernel[(out_features, token_count)](
+                layer.packed_weights, inputs, baseline, in_features, blocks_per_row,
+                layer.quant_kind, layer.block_bytes, out_features, in_features, num_warps=8,
+            )
+
+        def run_tiled(tile_tokens: int, num_warps: int):
+            tiled_kernel[(out_features, (token_count + tile_tokens - 1) // tile_tokens)](
+                layer.packed_weights, inputs, candidate_output, in_features, blocks_per_row,
+                layer.quant_kind, layer.block_bytes, out_features, token_count,
+                tile_tokens, num_warps=num_warps,
+            )
+
+        def measure(call):
+            samples = []
+            for _ in range(3):
+                start = torch.cuda.Event(enable_timing=True)
+                end = torch.cuda.Event(enable_timing=True)
+                start.record()
+                call()
+                end.record()
+                torch.cuda.synchronize()
+                samples.append(float(start.elapsed_time(end)))
+            return round(statistics.median(samples), 2), [round(x, 2) for x in samples]
+
+        update_state(stage="Warming baseline kernel", percent=8,
+                     detail="Compiling and warming the existing per-token batch kernel.")
+        run_batch()
+        run_batch()
+        torch.cuda.synchronize()
+        baseline_ms, baseline_samples = measure(run_batch)
+
+        results = []
+        configs = [(tile, warps) for tile in (1, 2, 4, 8) for warps in (4, 8)]
+        for index, (tile, warps) in enumerate(configs):
+            check_cancel()
+            update_state(
+                stage=f"Testing tile {tile} · {warps} warps",
+                percent=12 + (index / len(configs)) * 82,
+                detail=f"Compiling, checking parity and timing configuration {index + 1}/{len(configs)}.",
+            )
+            try:
+                run_tiled(tile, warps)
+                run_tiled(tile, warps)
+                torch.cuda.synchronize()
+                max_abs = float((baseline - candidate_output).abs().max().item())
+                mean_abs = float((baseline - candidate_output).abs().mean().item())
+                values_match = bool(torch.allclose(
+                    baseline, candidate_output, rtol=5e-4, atol=5e-3
+                ))
+                median_ms, samples = measure(lambda: run_tiled(tile, warps))
+                results.append({
+                    "tile_tokens": tile,
+                    "num_warps": warps,
+                    "result": "PASS" if values_match else "FAIL",
+                    "values_match": values_match,
+                    "max_absolute_error": round(max_abs, 7),
+                    "mean_absolute_error": round(mean_abs, 7),
+                    "median_ms": median_ms,
+                    "samples_ms": samples,
+                    "speedup_vs_batch": round(baseline_ms / max(median_ms, 0.001), 3),
+                })
+            except Exception as exc:
+                results.append({
+                    "tile_tokens": tile,
+                    "num_warps": warps,
+                    "result": "UNSUPPORTED",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                # A failed Triton launch may leave the CUDA context unusable.
+                if "out of resources" not in str(exc).lower() and "resource" not in str(exc).lower():
+                    raise
+
+        passing = [item for item in results if item["result"] == "PASS"]
+        if not passing:
+            raise RuntimeError("No tiled configuration passed numerical parity.")
+        winner = min(passing, key=lambda item: item["median_ms"])
+        report.update({
+            "result": "PASS",
+            "matrix": name,
+            "quantization": label,
+            "matrix_shape": [out_features, in_features],
+            "tokens": token_count,
+            "baseline": {
+                "kernel": "existing batch",
+                "median_ms": baseline_ms,
+                "samples_ms": baseline_samples,
+            },
+            "configurations": results,
+            "fastest_parity_passing": {
+                "tile_tokens": winner["tile_tokens"],
+                "num_warps": winner["num_warps"],
+                "median_ms": winner["median_ms"],
+                "speedup_vs_batch": winner["speedup_vs_batch"],
+            },
+            "dispatch_changed": False,
+            "disk_writes": 0,
+            "production_files_modified": False,
+        })
+        update_state(status="completed", stage="Kernel tuning completed", percent=100,
+                     detail=f"Fastest parity-passing config: tile {winner['tile_tokens']} · "
+                            f"{winner['num_warps']} warps · {winner['speedup_vs_batch']}× vs batch.",
+                     report=report)
+        return report
+    finally:
+        if handle is not None:
+            close = getattr(handle, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+        import gc
+        gc.collect()
+        try:
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+def kernel_tuning_worker(cancel_event: threading.Event):
+    started = time.perf_counter()
+    try:
+        update_state(status="running", stage="Starting kernel tuning", percent=0,
+                     detail="Kernel-only benchmark; no transformer step or VAE/Gemma load.")
+        report = run_kernel_tuning(load_settings(), cancel_event)
+        report["total_seconds"] = round(time.perf_counter() - started, 2)
+        update_state(status="completed", stage="Kernel tuning completed", percent=100,
+                     report=report)
+    except Exception as exc:
+        cancelled = "CANCELLED" in str(exc)
+        report = {
+            "test_id": "LTX23-KQUANT-TUNING-001",
+            "result": "ABORTED" if cancelled else "ERROR",
+            "error": "Stopped between kernel configurations." if cancelled else f"{type(exc).__name__}: {exc}",
+            "total_seconds": round(time.perf_counter() - started, 2),
+            "disk_writes": 0,
+            "production_files_modified": False,
+        }
+        update_state(status="cancelled" if cancelled else "failed",
+                     stage="Tuning stopped" if cancelled else "Tuning failed",
+                     detail=report["error"], report=report)
+
 def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
     import gc
     import torch
@@ -619,6 +838,33 @@ def api_run():
         )
         WORKER.start()
     return jsonify({"started": True})
+
+
+@app.post("/api/tune")
+def api_tune():
+    global CANCEL_EVENT, WORKER
+    with STATE_LOCK:
+        if STATE.get("status") in {"starting", "running", "stopping"}:
+            return jsonify({"error": "A benchmark is already running."}), 409
+        CANCEL_EVENT = threading.Event()
+        STATE.clear()
+        STATE.update({
+            "_started_at": time.perf_counter(),
+            "status": "starting",
+            "stage": "Starting kernel tuning",
+            "detail": "Preparing isolated Triton kernel microbenchmark.",
+            "percent": 0,
+            "elapsed_seconds": 0.0,
+            "report": None,
+        })
+        WORKER = threading.Thread(
+            target=kernel_tuning_worker,
+            args=(CANCEL_EVENT,),
+            daemon=True,
+            name="ltx23-kquant-kernel-tuning",
+        )
+        WORKER.start()
+    return jsonify({"started": True, "test_id": "LTX23-KQUANT-TUNING-001"})
 
 
 @app.post("/api/stop")
