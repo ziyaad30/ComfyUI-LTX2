@@ -351,6 +351,8 @@ def _kquant_tiled_preflight(handle: Any) -> dict[str, Any]:
     tiled_ms = timed(run_tiled)
     del layer, inputs, baseline, tiled
     return {
+        "test_id": "LTX23-KQUANT-TILED-PREFLIGHT-001",
+        "result": "PASS" if values_match else "FAIL",
         "matrix": name,
         "quantization": label,
         "matrix_shape": [out_features, in_features],
@@ -385,7 +387,7 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
     original_cuda_synchronize = torch.cuda.synchronize
     sync_metrics = {"calls": 0, "wait_ms": 0.0}
     report: dict[str, Any] = {
-        "test_id": "LTX23-TRANSFORMER-PROFILE-001",
+        "test_id": "LTX23-TRANSFORMER-PROFILE-002",
         "result": "RUNNING",
         "profile_scope": "one denoising step; 48 streamed transformer blocks",
         "workload": {
@@ -567,7 +569,7 @@ def worker(cancel_event: threading.Event):
     except Exception as exc:
         cancelled = "CANCELLED" in str(exc) or type(exc).__name__ == "LTX2GenerationCancelled"
         report = {
-            "test_id": "LTX23-TRANSFORMER-PROFILE-001",
+            "test_id": "LTX23-TRANSFORMER-PROFILE-002",
             "result": "ABORTED" if cancelled else "ERROR",
             "error": "Test stopped at a safe block boundary." if cancelled else f"{type(exc).__name__}: {exc}",
             "total_seconds": round(time.perf_counter() - started, 2),
