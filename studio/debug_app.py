@@ -700,7 +700,7 @@ def _run_ltx23_refinement(upscaled_video_latent, start_image_latent, video_bytes
     _set_video_progress("Loading sampler", 58, "Loading the 48-block GGUF runtime after Gemma and VAE preparation.")
     package = _refinement_module("studio.beta_runtime.gguf_mmap_v23")
     runtime_module = _refinement_module("studio.standalone_runtime.runtime_model")
-    sampler_module = _refinement_module("gemma_cache_sampler_v23")
+    sampler_module = _refinement_module("studio.gemma_cache_sampler_v23")
     gguf_handle = None
     native_runtime = None
     sampled_video = None
