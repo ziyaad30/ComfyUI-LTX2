@@ -179,7 +179,7 @@ class LTX23BetaEngine:
                 "Install it in the Python environment running this app."
             ) from exc
 
-        upload_root = (Path(__file__).resolve().parent / "beta_uploads").resolve()
+        upload_root = (Path(__file__).resolve().parent / "gemma_cache_uploads").resolve()
         source_path = Path(str(image_path)).expanduser().resolve()
         if not source_path.is_file() or source_path.parent != upload_root:
             raise ValueError("Reference image must be uploaded through this beta app.")
