@@ -62,7 +62,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;padding:14px;
 <section class="panel">
 <strong>Workload</strong>
 <p class="note">640 × 360 (16:9), edge-aligned to 640 × 384 · latent grid 20 × 12 (240 video tokens) · 3 seconds · 24 FPS · 1024 context tokens · exactly 1 denoising step · 48 transformer blocks. This approximates the previous 480 × 480 test (225 video tokens).</p>
-<p class="note">Measures each block's CPU weight-staging time, CUDA staging-copy time, CPU forward-dispatch time, CUDA forward time, plus the sampler's explicit CUDA synchronization wait. The production sampler is not edited.</p>
+<p class="note">The one-step profile measures block staging and transformer compute. Kernel-only tuning compares tiled K-quant launch configurations against the batch kernel, checks numerical parity, and does not run transformer blocks or change dispatch.</p>
 <p class="path" id="model-path">Reading configured GGUF path…</p>
 <button id="run" type="button" onclick="startTest()">Run one-step profile</button>
 <button id="tune" type="button" onclick="startTune()">Run kernel-only tuning</button>
@@ -121,7 +121,7 @@ async function startTune(){
 }
 async function stopTest(){
   document.getElementById('stop').disabled=true;
-  document.getElementById('detail').textContent='Stop requested. Waiting for the next safe block boundary…';
+  document.getElementById('detail').textContent='Stop requested. Waiting for the current safe operation boundary…';
   await fetch('/api/stop',{method:'POST'});
   await refresh();
 }
@@ -876,7 +876,7 @@ def api_stop():
         event.set()
         STATE["status"] = "stopping"
         STATE["stage"] = "Stop requested"
-        STATE["detail"] = "Waiting for the next safe transformer-block boundary."
+        STATE["detail"] = "Waiting for the current safe operation boundary."
     return jsonify({"stopping": True})
 
 
