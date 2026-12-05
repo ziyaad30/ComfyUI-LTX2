@@ -280,6 +280,91 @@ class TransformerBlockProfiler:
         }
 
 
+
+def _kquant_tiled_preflight(handle: Any) -> dict[str, Any]:
+    """Compare the existing per-token kernel with tiled weight-reuse on a real GGUF matrix."""
+    import torch
+
+    package = "_ltx2_studio_gemma_cache_core."
+    linear_module = importlib.import_module(package + "gemma_cache_quant_linear")
+    kernel_module = importlib.import_module(package + "gemma_cache_kquant_kernels")
+    candidates = [
+        ("transformer_blocks.0.attn2.to_k.weight", 11, "Q3_K"),
+        ("transformer_blocks.0.attn2.to_k.weight", 13, "Q5_K"),
+    ]
+    selected = None
+    for name, kind, label in candidates:
+        try:
+            info = handle.tensor_info(name)
+        except Exception:
+            continue
+        if info.ggml_type == label:
+            selected = (name, kind, label, info)
+            break
+    if selected is None:
+        raise RuntimeError("No supported Q3_K/Q5_K block-0 attention K matrix found for tiled-kernel parity test.")
+
+    name, quant_kind, label, info = selected
+    in_features, out_features = map(int, info.shape)
+    layer = linear_module.LTX2PackedKQuantLinear.from_handle(handle, name, device="cuda")
+    token_count = 1024
+    torch.manual_seed(12345)
+    inputs = torch.randn((token_count, in_features), device="cuda", dtype=torch.float32)
+    baseline = torch.empty((token_count, out_features), device="cuda", dtype=torch.float32)
+    tiled = torch.empty_like(baseline)
+    blocks_per_row = in_features // 256
+    batch_kernel = kernel_module._LTX2_FUSED_KQUANT_BATCH_KERNEL
+    tiled_kernel = kernel_module._LTX2_FUSED_KQUANT_TILED_KERNEL
+    if batch_kernel is None or tiled_kernel is None:
+        raise RuntimeError("Both batch and tiled Triton K-quant kernels must be available.")
+
+    def run_batch():
+        batch_kernel[(out_features, token_count)](
+            layer.packed_weights, inputs, baseline, in_features, blocks_per_row,
+            quant_kind, layer.block_bytes, out_features, in_features, num_warps=8,
+        )
+
+    def run_tiled():
+        tiled_kernel[(out_features, (token_count + 3) // 4)](
+            layer.packed_weights, inputs, tiled, in_features, blocks_per_row,
+            quant_kind, layer.block_bytes, out_features, token_count, 4, num_warps=4,
+        )
+
+    # Warm both JIT specializations before measuring or comparing.
+    run_batch()
+    run_tiled()
+    torch.cuda.synchronize()
+    max_abs = float((baseline - tiled).abs().max().item())
+    mean_abs = float((baseline - tiled).abs().mean().item())
+    values_match = bool(torch.allclose(baseline, tiled, rtol=5e-4, atol=5e-3))
+
+    def timed(call):
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        start.record()
+        call()
+        end.record()
+        torch.cuda.synchronize()
+        return float(start.elapsed_time(end))
+
+    batch_ms = timed(run_batch)
+    tiled_ms = timed(run_tiled)
+    del layer, inputs, baseline, tiled
+    return {
+        "matrix": name,
+        "quantization": label,
+        "matrix_shape": [out_features, in_features],
+        "tokens": token_count,
+        "tile_tokens": 4,
+        "values_match": values_match,
+        "max_absolute_error": round(max_abs, 7),
+        "mean_absolute_error": round(mean_abs, 7),
+        "batch_kernel_ms": round(batch_ms, 2),
+        "tiled_kernel_ms": round(tiled_ms, 2),
+        "speedup": round(batch_ms / max(tiled_ms, 0.001), 3),
+    }
+
+
 def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
     import gc
     import torch
@@ -328,8 +413,12 @@ def run_benchmark(settings: dict[str, str], cancel_event: threading.Event):
         )
         handle = gguf_module.LTX23GGUFHandle(str(gguf_path))
         schema = sampler.validate_checkpoint_schema(handle)
+        kernel_preflight = _kquant_tiled_preflight(handle)
+        if not kernel_preflight["values_match"]:
+            raise RuntimeError("Tiled K-quant output failed numerical parity against the current batch kernel.")
         audio_time, audio_frequency = _audio_latent_geometry(str(audio_vae_path), 73, 24.0)
         report["checkpoint_blocks_validated"] = int(schema["blocks_ok"])
+        report["kquant_kernel_preflight"] = kernel_preflight
         report["audio_latent_shape"] = [1, 8, audio_time, audio_frequency]
 
         update_state(
