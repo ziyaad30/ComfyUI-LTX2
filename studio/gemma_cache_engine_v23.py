@@ -170,7 +170,14 @@ class LTX23BetaEngine:
         import torch
         from PIL import Image, ImageOps
         from standalone_runtime.model_management import intermediate_device
-        from standalone_runtime.primitives import common_upscale
+
+        try:
+            import scalerack
+        except ImportError as exc:
+            raise RuntimeError(
+                "I2V reference resizing requires the 'scalerack' package. "
+                "Install it in the Python environment running this app."
+            ) from exc
 
         upload_root = (Path(__file__).resolve().parent / "beta_uploads").resolve()
         source_path = Path(str(image_path)).expanduser().resolve()
@@ -187,11 +194,33 @@ class LTX23BetaEngine:
                 np.asarray(image, dtype=np.float32).copy() / 255.0
             ).unsqueeze(0)
 
-        # Match LTXVImgToVideoConditionOnly: center-crop and bilinear resize
-        # in pixel space, then encode only the reference image.
-        pixels = common_upscale(
-            pixels.movedim(-1, 1), width, height, "bilinear", "center"
-        ).movedim(1, -1).clamp(0.0, 1.0)
+        # Resize the complete source image with Scalerack's sharp kernel,
+        # preserving its aspect ratio. Then center-crop to the exact canvas.
+        source_height, source_width = int(pixels.shape[1]), int(pixels.shape[2])
+        scale = max(width / source_width, height / source_height)
+        resized_width = max(width, int(math.ceil(source_width * scale)))
+        resized_height = max(height, int(math.ceil(source_height * scale)))
+
+        if (resized_width, resized_height) != (source_width, source_height):
+            image = scalerack.magic_kernel_sharp(
+                image,
+                width=resized_width,
+                height=resized_height,
+                version=2021,
+            )
+
+        if image.size != (resized_width, resized_height):
+            raise RuntimeError(
+                f"Scalerack returned {image.size}; expected "
+                f"{(resized_width, resized_height)}."
+            )
+
+        left = (resized_width - width) // 2
+        top = (resized_height - height) // 2
+        image = image.crop((left, top, left + width, top + height)).convert("RGB")
+        pixels = torch.from_numpy(
+            np.asarray(image, dtype=np.float32).copy() / 255.0
+        ).unsqueeze(0).clamp_(0.0, 1.0)
 
         video_vae = self._load_video_vae(video_vae_path)
         try:
