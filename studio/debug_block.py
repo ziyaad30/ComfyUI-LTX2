@@ -571,8 +571,9 @@ def kernel_tuning_worker(cancel_event: threading.Event):
                      detail="Kernel-only benchmark; no transformer step or VAE/Gemma load.")
         report = run_kernel_tuning(load_settings(), cancel_event)
         report["total_seconds"] = round(time.perf_counter() - started, 2)
-        update_state(status="completed", stage="Kernel tuning completed", percent=100,
-                     report=report)
+        final_status = "completed" if report.get("result") == "PASS" else "failed"
+        update_state(status=final_status, stage="Multi-matrix validation completed",
+                     percent=100, report=report)
     except Exception as exc:
         cancelled = "CANCELLED" in str(exc)
         report = {
